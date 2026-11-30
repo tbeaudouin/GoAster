@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"goaster/internal/controltransport"
 	"goaster/internal/diagnostics"
+	"goaster/internal/localenv"
 )
 
 type agentLoginEvent struct {
@@ -46,7 +48,11 @@ func handleAgentLogin(w http.ResponseWriter, r *http.Request, controlSecret stri
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return
 	}
-	if login == nil {
+	mode := controltransport.LoginModeSubscription
+	if r.URL.Path == controltransport.LoginAPIKeyPath {
+		mode = controltransport.LoginModeAPIKey
+	}
+	if mode == controltransport.LoginModeSubscription && login == nil {
 		http.Error(w, "login unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -58,6 +64,22 @@ func handleAgentLogin(w http.ResponseWriter, r *http.Request, controlSecret stri
 
 	requestReference := newAgentRequestReference()
 	w.Header().Set(agentRequestReferenceHeader, requestReference)
+	if mode == controltransport.LoginModeAPIKey {
+		if err := setOpenAILoginMode(mode); err != nil {
+			if errors.Is(err, errOpenAIKeyMissing) {
+				http.Error(w, "API key missing", http.StatusUnprocessableEntity)
+			} else {
+				diagnostics.Error("agent.login.settings", err, diagnostics.Field{Key: "request_reference", Value: requestReference})
+				http.Error(w, "authentication mode unavailable", http.StatusServiceUnavailable)
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		if err := writeAgentLoginEvent(w, controltransport.LoginCompleteEvent, "OpenAI API-key mode enabled for this instance. The key was not verified.", nil); err != nil {
+			diagnostics.Error("agent.login.result_delivery", err, diagnostics.Field{Key: "request_reference", Value: requestReference})
+		}
+		return
+	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.WriteHeader(http.StatusOK)
 	flush := func() {
@@ -91,6 +113,13 @@ func handleAgentLogin(w http.ResponseWriter, r *http.Request, controlSecret stri
 		)
 		return
 	}
+	if err := setOpenAILoginMode(mode); err != nil {
+		if eventErr := writeAgentLoginEvent(w, controltransport.LoginFailedEvent, "", flush); eventErr != nil {
+			err = errors.Join(err, eventErr)
+		}
+		diagnostics.Error("agent.login.settings", err, diagnostics.Field{Key: "request_reference", Value: requestReference})
+		return
+	}
 	if err := writeAgentLoginEvent(w, controltransport.LoginCompleteEvent, "OpenAI subscription authentication complete.", flush); err != nil {
 		if r.Context().Err() == nil {
 			diagnostics.Error("agent.login.result_delivery", err,
@@ -99,4 +128,22 @@ func handleAgentLogin(w http.ResponseWriter, r *http.Request, controlSecret stri
 			)
 		}
 	}
+}
+
+var errOpenAIKeyMissing = errors.New("OpenAI API key not saved")
+
+func setOpenAILoginMode(mode string) error {
+	store, err := localenv.NewStore()
+	if err != nil {
+		return err
+	}
+	if err := store.Load(); err != nil {
+		return err
+	}
+	values := store.Values()
+	if mode == controltransport.LoginModeAPIKey && strings.TrimSpace(values[localenv.OpenAIKeyName]) == "" {
+		return errOpenAIKeyMissing
+	}
+	_, err = store.UpsertIfUnchanged(localenv.Digest(values), map[string]string{localenv.OpenAIModeName: mode})
+	return err
 }

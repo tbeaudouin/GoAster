@@ -8,8 +8,7 @@ For external inspiration, follow goaster-feature-inspiration's source and
 license checks. Implement in Go; every new feature must be essential and
 simpler than any borrowed reference, with a direct, readable design that
 preserves required safety and business behavior while omitting unneeded
-frameworks and complexity. Do not add user-facing configuration setup, files,
-flags, or commands. Feature configuration is separate from core configuration
+frameworks and complexity. Feature configuration is separate from core configuration
 and is managed by the agent; users should not configure feature options
 manually, though they may ask the agent to change an option. If a feature truly
 needs configuration, use the existing `openai-models.json` pattern as a

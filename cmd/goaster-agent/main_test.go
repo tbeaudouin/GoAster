@@ -1489,6 +1489,8 @@ func TestRemoteLoginIsIndependentAndGatesReadiness(t *testing.T) {
 }
 
 func TestLoginControlEndpointBypassesInvalidReadinessAndUsesControlAuth(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	called := false
 	login := func(_ context.Context, output func(string, string) error) error {
 		called = true
@@ -1531,6 +1533,8 @@ func TestLoginControlEndpointBypassesInvalidReadinessAndUsesControlAuth(t *testi
 }
 
 func TestLoginControlEndpointSerializesAndCancels(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	login := func(ctx context.Context, _ func(string, string) error) error {
@@ -1602,6 +1606,8 @@ func TestLoginControlEndpointSerializesAndCancels(t *testing.T) {
 }
 
 func TestLoginControlEndpointRedactsFailureDetails(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	var logs bytes.Buffer
 	restore := diagnostics.SetOutput(&logs)
 	defer restore()
@@ -2252,5 +2258,70 @@ func TestTopicHistoryIsolationAndScheduledReuse(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("scheduled turn did not reuse topic history")
+	}
+}
+
+func TestLoginSwitchesProtectedOpenAIMode(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv(localenv.OpenAIKeyName, "ambient-fixture")
+	store := localenv.NewStoreAt(filepath.Join(home, ".goaster", "env"))
+	if err := store.Save(map[string]string{localenv.OpenAIModeName: "subscription", "OTHER": "keep"}); err != nil {
+		t.Fatal(err)
+	}
+	var signInErr error
+	calls := 0
+	login := func(context.Context, func(string, string) error) error {
+		calls++
+		return signInErr
+	}
+	h := handlerWithMemoryAndRegistryWithSecretAndRuntimeAndLogin(nil, chat.ModelRegistry{}, testControlSecret, login, nil, cronDeliveryQueue{})
+	send := func(path string, authorized bool) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "http://"+controltransport.Address+path, nil)
+		if authorized {
+			r.Header.Set(controlAuthorizationHeader, testControlSecret)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	checkMode := func(want string) {
+		t.Helper()
+		if err := store.Load(); err != nil {
+			t.Fatal(err)
+		}
+		if values := store.Values(); values[localenv.OpenAIModeName] != want || values["OTHER"] != "keep" {
+			t.Fatal("unexpected authentication mode or unrelated setting change")
+		}
+	}
+	if w := send(controltransport.LoginAPIKeyPath, true); w.Code != http.StatusUnprocessableEntity || calls != 0 {
+		t.Fatalf("missing key: status=%d sign-ins=%d", w.Code, calls)
+	}
+	checkMode("subscription")
+	if _, err := store.UpsertIfUnchanged(localenv.Digest(store.Values()), map[string]string{localenv.OpenAIKeyName: "saved-fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	if w := send(controltransport.LoginAPIKeyPath, false); w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized switch status: %d", w.Code)
+	}
+	checkMode("subscription")
+	if w := send(controltransport.LoginAPIKeyPath, true); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "key was not verified") || strings.Contains(w.Body.String(), "saved-fixture") || calls != 0 {
+		t.Fatalf("API-key switch: status=%d sign-ins=%d", w.Code, calls)
+	}
+	checkMode(localenv.OpenAIAPIKeyMode)
+	signInErr = errors.New("fixture sign-in failure")
+	if w := send(controltransport.LoginPath, true); !strings.Contains(w.Body.String(), `"type":"failed"`) {
+		t.Fatal("failed subscription sign-in was not reported")
+	}
+	checkMode(localenv.OpenAIAPIKeyMode)
+	signInErr = nil
+	if w := send(controltransport.LoginPath, true); !strings.Contains(w.Body.String(), `"type":"complete"`) || calls != 2 {
+		t.Fatal("successful subscription sign-in did not complete")
+	}
+	checkMode("subscription")
+	if store.Values()[localenv.OpenAIKeyName] != "saved-fixture" {
+		t.Fatal("switching modes changed the saved key")
 	}
 }

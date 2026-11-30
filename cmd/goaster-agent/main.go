@@ -693,6 +693,9 @@ func handlerWithMemoryAndRegistryWithSecretAndRuntimeAndLogin(checkAuth func(con
 	mux.HandleFunc(controltransport.LoginPath, func(w http.ResponseWriter, r *http.Request) {
 		handleAgentLogin(w, r, controlSecret, login)
 	})
+	mux.HandleFunc(controltransport.LoginAPIKeyPath, func(w http.ResponseWriter, r *http.Request) {
+		handleAgentLogin(w, r, controlSecret, login)
+	})
 	mux.HandleFunc("/internal/restart-guard", func(w http.ResponseWriter, r *http.Request) {
 		if !validControlRequest(r, controlSecret) {
 			http.Error(w, "authentication required", http.StatusUnauthorized)
