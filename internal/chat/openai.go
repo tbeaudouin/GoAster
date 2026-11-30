@@ -29,12 +29,14 @@ import (
 	"goaster/internal/command"
 	"goaster/internal/diagnostics"
 	"goaster/internal/filesync"
+	"goaster/internal/localenv"
 	"goaster/internal/migration"
 )
 
 const (
 	openAIAuthURL      = "https://auth.openai.com"
 	openAICodexURL     = "https://chatgpt.com/backend-api/codex/responses"
+	openAIAPIURL       = "https://api.openai.com/v1/responses"
 	openAIClientID     = "app_EMoamEEZ73f0CkXaXp7hrann"
 	openAIOriginator   = "codex_cli_rs"
 	openAIInstructions = "You are Codex, a coding assistant.\n\nAll user-facing assistant replies, whether shown in the terminal UI or sent through Telegram, must use plain text only. Do not use Markdown formatting or Markdown markers, including asterisks for bold or italics, backticks, headings, Markdown tables, or Markdown link syntax. Markdown in skills and documents is instruction context only and must not be copied as Markdown into user-facing replies. Preserve readable plain-text line breaks and ordinary punctuation. Keep user-facing replies very concise; give the next useful step and avoid repeating background unless it is relevant or requested." +
@@ -60,7 +62,7 @@ const (
 
 var ErrLoginRequired = errors.New("OpenAI subscription authentication required")
 
-const openAILoginGuidance = "use paired private Telegram /openailogin or run goaster-agent login"
+const openAILoginGuidance = "use paired private Telegram /login openaisubscription or run goaster-agent login"
 
 var (
 	errCodexResponseMissing     = errors.New("Codex response is missing")
@@ -130,9 +132,9 @@ func (err authenticationRequestError) Is(target error) bool {
 	return target == errRequestAuthentication
 }
 
-// Credential is the local ChatGPT/Codex OAuth state. It deliberately has no
-// API-key field: GoAster uses the subscription-backed Codex service only.
+// Credential holds the authentication material for a single request.
 type Credential struct {
+	apiKeyMode   bool
 	AccessToken  string    `json:"access_token"`
 	RefreshToken string    `json:"refresh_token"`
 	ExpiresAt    time.Time `json:"expires_at,omitempty"`
@@ -1527,14 +1529,39 @@ func (p *CodexProvider) mustRegisterBuiltInTool(definition codexTool, handler To
 	}
 }
 
-func (p *CodexProvider) Description() string {
-	return "OpenAI subscription via ChatGPT/Codex backend"
+// credential selects only the explicitly saved mode. Missing mode preserves
+// existing subscription installations; ambient environment is never consulted.
+func (p *CodexProvider) credential(ctx context.Context) (Credential, error) {
+	store, err := localenv.NewStore()
+	if err != nil {
+		return Credential{}, err
+	}
+	if err = store.Load(); err != nil {
+		return Credential{}, err
+	}
+	values := store.Values()
+	switch values[localenv.OpenAIModeName] {
+	case "", "subscription":
+		return p.auth.Credential(ctx)
+	case localenv.OpenAIAPIKeyMode:
+		key := strings.TrimSpace(values[localenv.OpenAIKeyName])
+		if key == "" || strings.ContainsAny(key, "\r\n\t ") {
+			return Credential{}, errors.New("OpenAI API key missing or invalid in protected settings")
+		}
+		return Credential{AccessToken: key, apiKeyMode: true}, nil
+	default:
+		return Credential{}, errors.New("unknown OpenAI authentication mode in protected settings")
+	}
 }
 
-// CheckAuth checks the saved subscription and refreshes it when necessary,
+func (p *CodexProvider) Description() string {
+	return "OpenAI Responses via ChatGPT subscription or API key"
+}
+
+// CheckAuth checks the selected authentication mode and refreshes OAuth when necessary,
 // without starting an interactive login.
 func (p *CodexProvider) CheckAuth(ctx context.Context) error {
-	_, err := p.auth.Credential(ctx)
+	_, err := p.credential(ctx)
 	return err
 }
 
@@ -1543,10 +1570,10 @@ func (p *CodexProvider) EnsureAuth(ctx context.Context, outputs ...io.Writer) er
 	if len(outputs) > 0 && outputs[0] != nil {
 		output = outputs[0]
 	}
-	if _, err := p.auth.Credential(ctx); err == nil {
+	if _, err := p.credential(ctx); err == nil {
 		return nil
 	} else if !errors.Is(err, ErrLoginRequired) {
-		return fmt.Errorf("OpenAI subscription authentication failed: %w", err)
+		return fmt.Errorf("OpenAI authentication failed: %w", err)
 	}
 	if err := p.auth.Login(ctx, output); err != nil {
 		return fmt.Errorf("OpenAI subscription authentication failed: %w", err)
@@ -1649,7 +1676,7 @@ func (p *CodexProvider) modelReply(ctx context.Context, model string, history []
 		}
 		diagnostics.Error("chat.provider", replyErr, fields...)
 	}()
-	credential, err := p.auth.Credential(ctx)
+	credential, err := p.credential(ctx)
 	if err != nil {
 		if errors.Is(err, ErrLoginRequired) {
 			return "", fmt.Errorf("%w; %s", err, openAILoginGuidance)
@@ -1669,7 +1696,7 @@ func (p *CodexProvider) modelReply(ctx context.Context, model string, history []
 			return "", err
 		}
 	}
-	if status == http.StatusUnauthorized && PostToolAuthenticationMessage(err) == "" {
+	if status == http.StatusUnauthorized && !credential.apiKeyMode && PostToolAuthenticationMessage(err) == "" {
 		firstUnauthorizedErr := err
 		refreshed, refreshErr := p.auth.refreshAfter(ctx, credential)
 		if refreshErr != nil {
@@ -1706,6 +1733,9 @@ func (p *CodexProvider) modelReply(ctx context.Context, model string, history []
 			}
 			if PostToolAuthenticationMessage(err) != "" {
 				return "", err
+			}
+			if credential.apiKeyMode {
+				return "", authenticationRequestError{cause: fmt.Errorf("OpenAI API key rejected; update protected settings: %w", err)}
 			}
 			return "", authenticationRequestError{cause: fmt.Errorf("%w; %s: %w", ErrLoginRequired, openAILoginGuidance, err)}
 		}
@@ -1748,6 +1778,7 @@ type codexTool struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
 	Parameters  map[string]any `json:"parameters"`
+	Strict      *bool          `json:"strict,omitempty"`
 }
 
 var webSearchCodexTool = codexTool{
@@ -1911,6 +1942,9 @@ var errShellEnvironmentUnavailable = errors.New("environment settings could not 
 func WithShellEnvironment(ctx context.Context, values map[string]string) context.Context {
 	environment := make(map[string]string, len(values))
 	for name, value := range values {
+		if name == localenv.OpenAIKeyName || name == localenv.OpenAIModeName {
+			continue
+		}
 		environment[name] = value
 	}
 	return context.WithValue(ctx, shellEnvironmentContextKey{}, environment)
@@ -2503,6 +2537,14 @@ func (p *CodexProvider) requestCodex(ctx context.Context, credential Credential,
 			return codexParsedResponse{}, 0, wrapProviderFailure("pre-stream", 0, fmt.Errorf("encode Codex request: %w", errors.New("unsupported message role")))
 		}
 	}
+	if credential.apiKeyMode {
+		// The shared tool schemas allow optional properties and are not strict.
+		strict := false
+		tools = append([]codexTool{}, tools...)
+		for i := range tools {
+			tools[i].Strict = &strict
+		}
+	}
 	payload, err := json.Marshal(codexRequest{
 		Model:        model,
 		Instructions: instructions,
@@ -2535,25 +2577,38 @@ func (p *CodexProvider) requestCodex(ctx context.Context, credential Credential,
 			}
 			return codexRequestAttempt{response: response, status: status, err: attemptErr, retryAfter: retryAfter, elapsed: elapsed}
 		}
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, p.backendURL, bytes.NewReader(payload))
+		endpoint := p.backendURL
+		if credential.apiKeyMode {
+			endpoint = openAIAPIURL
+		}
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 		if err != nil {
 			return finishAttempt(codexParsedResponse{}, 0, wrapProviderFailure("pre-stream", 0, fmt.Errorf("build Codex request: %w", err)), "")
 		}
 		request.Header.Set("Authorization", "Bearer "+credential.AccessToken)
-		if credential.AccountID != "" {
+		if !credential.apiKeyMode && credential.AccountID != "" {
 			request.Header.Set("ChatGPT-Account-ID", credential.AccountID)
 		}
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Accept", "text/event-stream")
 		request.Header.Set("User-Agent", "goaster")
-		request.Header.Set("originator", openAIOriginator)
-		request.Header.Set("OpenAI-Beta", "responses=experimental")
+		if !credential.apiKeyMode {
+			request.Header.Set("originator", openAIOriginator)
+			request.Header.Set("OpenAI-Beta", "responses=experimental")
+		}
 		release, err := providerCalls.acquire(ctx)
 		if err != nil {
 			return finishAttempt(codexParsedResponse{}, 0, wrapProviderFailure("pre-stream", 0, err), "")
 		}
 		defer release()
-		response, err := p.client().Do(request)
+		client := p.client()
+		if credential.apiKeyMode {
+			// Never forward the API key to a redirect target.
+			noRedirect := *client
+			noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			client = &noRedirect
+		}
+		response, err := client.Do(request)
 		if err != nil {
 			return finishAttempt(codexParsedResponse{}, 0, wrapProviderFailure("pre-stream", 0, fmt.Errorf("Codex request: %w", err)), "")
 		}
@@ -2573,6 +2628,12 @@ func (p *CodexProvider) requestCodex(ctx context.Context, credential Credential,
 		body, readErr := readLimited(response.Body)
 		_ = response.Body.Close()
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			if credential.apiKeyMode {
+				// Some API errors echo credential fragments. Do not record the
+				// raw body, even in private diagnostics.
+				backend := newBackendError("OpenAI API request failed", response.StatusCode, body, requestID)
+				return finishAttempt(codexParsedResponse{}, response.StatusCode, wrapProviderFailure("pre-stream", response.StatusCode, backend), retryAfter)
+			}
 			backend := newBackendError("Codex backend request failed", response.StatusCode, body, requestID)
 			var cause error = backend
 			state := "complete"

@@ -31,8 +31,8 @@ const (
 	interruptedActionWarning       = "Scheduled run was interrupted after a tool started. Actions may already have completed and tool results may be unavailable. Check and reconcile external state before retrying."
 	unknownActionWarning           = "Scheduled run was interrupted and its action status is unknown. Actions may already have completed and tool results may be unavailable. Check and reconcile external state before retrying."
 
-	requestFailureAuthentication     = "Authentication is required to continue. Check your OpenAI sign-in and account status."
-	requestFailureCredentialsMissing = "OpenAI credentials were not found. Use paired private Telegram /openailogin or goaster-agent login."
+	requestFailureAuthentication     = "Authentication is required to continue. Check your OpenAI sign-in or API key and account status."
+	requestFailureCredentialsMissing = "OpenAI credentials were not found. Use paired private Telegram /login openaisubscription or goaster-agent login."
 	requestFailureTimeout            = "The request timed out."
 	requestFailureModelUnavailable   = "The selected model is unavailable."
 	requestFailureInterrupted        = "The request was interrupted."

@@ -152,9 +152,10 @@ func EnvironmentWithoutGitHubTokenOverrides() []string {
 }
 
 // EnvironmentWithOverrides returns the inherited environment with explicit
-// child-only overrides, excluding GitHub token overrides from both sources.
+// child-only overrides, excluding provider credentials from both sources.
 func EnvironmentWithOverrides(overrides map[string]string) []string {
 	blocked := map[string]bool{
+		"OPENAI_API_KEY":          true,
 		"GH_TOKEN":                true,
 		"GITHUB_TOKEN":            true,
 		"GH_ENTERPRISE_TOKEN":     true,

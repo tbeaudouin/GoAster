@@ -299,3 +299,27 @@ func mapKeys(values map[string]string) []string {
 	}
 	return keys
 }
+
+func TestProviderCredentialsExcludedFromEnvironmentDownload(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	store, err := NewStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(map[string]string{OpenAIKeyName: "fixture", OpenAIModeName: OpenAIAPIKeyMode, "OTHER": "keep"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := ReadSavedFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "OTHER=keep\n" {
+		t.Fatal("download did not exclude provider settings")
+	}
+	if err := store.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if store.Values()[OpenAIKeyName] != "fixture" {
+		t.Fatal("download changed saved settings")
+	}
+}

@@ -358,7 +358,7 @@ func TestCodexProviderEnsureAuthStartsDeviceLoginBeforeChat(t *testing.T) {
 	}, provider)); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(output.String(), "GoAster — OpenAI subscription via ChatGPT/Codex backend") {
+	if !strings.Contains(output.String(), "GoAster — OpenAI Responses via ChatGPT subscription or API key") {
 		t.Fatalf("chat did not start after authentication: %q", output.String())
 	}
 }
@@ -1323,7 +1323,7 @@ func TestCodexProviderRequiresStartupAuthenticationBeforeBackendRequest(t *testi
 	provider.auth.AuthBaseURL = server.URL
 	provider.auth.HTTPClient = server.Client()
 	_, err := provider.Reply(context.Background(), "gpt-test", "hello")
-	missingError := "OpenAI subscription authentication required: credentials were not found; use paired private Telegram /openailogin or run goaster-agent login"
+	missingError := "OpenAI subscription authentication required: credentials were not found; use paired private Telegram /login openaisubscription or run goaster-agent login"
 	if !errors.Is(err, ErrLoginRequired) || !errors.Is(err, errCredentialsMissing) || err.Error() != missingError {
 		t.Fatalf("authentication error = %v", err)
 	}
@@ -1360,7 +1360,7 @@ func TestCodexProviderRequiresStartupAuthenticationBeforeBackendRequest(t *testi
 		t.Fatal(err)
 	}
 	_, err = provider.Reply(context.Background(), "gpt-test", "hello")
-	malformedError := "OpenAI subscription authentication required: parse credential file: unexpected end of JSON input; use paired private Telegram /openailogin or run goaster-agent login"
+	malformedError := "OpenAI subscription authentication required: parse credential file: unexpected end of JSON input; use paired private Telegram /login openaisubscription or run goaster-agent login"
 	if !errors.Is(err, ErrLoginRequired) || errors.Is(err, errCredentialsMissing) || err.Error() != malformedError {
 		t.Fatalf("malformed credentials error = %v", err)
 	}
@@ -1376,7 +1376,7 @@ func TestCodexProviderRequiresStartupAuthenticationBeforeBackendRequest(t *testi
 		t.Fatal(err)
 	}
 	_, err = provider.Reply(context.Background(), "gpt-test", "hello")
-	expiredError := "OpenAI subscription authentication required: saved access token is expired and has no refresh token; use paired private Telegram /openailogin or run goaster-agent login"
+	expiredError := "OpenAI subscription authentication required: saved access token is expired and has no refresh token; use paired private Telegram /login openaisubscription or run goaster-agent login"
 	if !errors.Is(err, ErrLoginRequired) || err.Error() != expiredError || !strings.Contains(requestFailureDiagnostic(err), expiredError) || !strings.Contains(requestFailureDiagnostic(err), requestFailureAuthentication) {
 		t.Fatalf("expired credentials error = %v", err)
 	}
@@ -1386,7 +1386,7 @@ func TestCodexProviderRequiresStartupAuthenticationBeforeBackendRequest(t *testi
 	}
 	refreshStatus.Store(http.StatusUnauthorized)
 	_, err = provider.Reply(context.Background(), "gpt-test", "hello")
-	rejectedRefreshError := "OpenAI session expired; use paired private Telegram /openailogin or run goaster-agent login:"
+	rejectedRefreshError := "OpenAI session expired; use paired private Telegram /login openaisubscription or run goaster-agent login:"
 	if !errors.Is(err, ErrLoginRequired) || !strings.HasPrefix(err.Error(), rejectedRefreshError) || !strings.Contains(requestFailureDiagnostic(err), rejectedRefreshError) || !strings.Contains(requestFailureDiagnostic(err), requestFailureAuthentication) {
 		t.Fatalf("rejected refresh error = %v", err)
 	}
@@ -1406,7 +1406,7 @@ func TestCodexProviderRequiresStartupAuthenticationBeforeBackendRequest(t *testi
 	checkLineError(refreshFailureError, "Codex backend request failed with status 401 Unauthorized", "token refresh failed with status 500 Internal Server Error")
 	refreshStatus.Store(http.StatusOK)
 	_, err = provider.Reply(context.Background(), "gpt-test", "hello")
-	unauthorizedError := "OpenAI subscription authentication required; use paired private Telegram /openailogin or run goaster-agent login:"
+	unauthorizedError := "OpenAI subscription authentication required; use paired private Telegram /login openaisubscription or run goaster-agent login:"
 	if !errors.Is(err, ErrLoginRequired) || !strings.HasPrefix(err.Error(), unauthorizedError) || !strings.Contains(requestFailureDiagnostic(err), unauthorizedError) || !strings.Contains(requestFailureDiagnostic(err), requestFailureAuthentication) {
 		t.Fatalf("rejected refreshed credentials error = %v", err)
 	}
@@ -2201,5 +2201,64 @@ func TestCredentialWriterCrossProcessLock(t *testing.T) {
 	got, err := store.Load()
 	if err != nil || got.AccessToken != "child" {
 		t.Fatalf("serialized save failed: %v", err)
+	}
+}
+
+func TestExplicitAPIKeyCredentialSelection(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("OPENAI_API_KEY", "ambient-key-must-not-be-used")
+	store, err := localenv.NewStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Load(); err != nil {
+		t.Fatal(err)
+	}
+	provider := NewCodexProvider(CredentialStore{Path: filepath.Join(t.TempDir(), "missing-auth.json")})
+	if _, err := provider.credential(context.Background()); !errors.Is(err, ErrLoginRequired) {
+		t.Fatalf("missing mode must use subscription authentication, got %v", err)
+	}
+	if _, err := store.UpsertIfUnchanged(localenv.Digest(store.Values()), map[string]string{"GOASTER_OPENAI_AUTH_MODE": "api-key", "OPENAI_API_KEY": "test-key"}); err != nil {
+		t.Fatal(err)
+	}
+	credential, err := provider.credential(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !credential.apiKeyMode || credential.AccessToken != "test-key" {
+		t.Fatal("explicit API-key mode did not select the saved key")
+	}
+	if err := store.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertIfUnchanged(localenv.Digest(store.Values()), map[string]string{"GOASTER_OPENAI_AUTH_MODE": "unexpected"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.credential(context.Background()); err == nil {
+		t.Fatal("unknown mode must fail closed")
+	}
+}
+
+func TestProviderCredentialsExcludedFromShellContext(t *testing.T) {
+	ctx := WithShellEnvironment(context.Background(), map[string]string{localenv.OpenAIKeyName: "fixture", localenv.OpenAIModeName: localenv.OpenAIAPIKeyMode, "OTHER": "keep"})
+	values := shellEnvironmentFromContext(ctx)
+	if len(values) != 1 || values["OTHER"] != "keep" {
+		t.Fatal("unexpected shell environment")
+	}
+}
+
+func TestAPIKeyResponsesRequestDoesNotFollowRedirect(t *testing.T) {
+	provider := NewCodexProvider(CredentialStore{})
+	calls := 0
+	provider.httpClient = &http.Client{Transport: errorLoggingRoundTripper(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.String() != openAIAPIURL || r.Header.Get("Authorization") != "Bearer fixture" || r.Header.Get("ChatGPT-Account-ID") != "" || r.Header.Get("originator") != "" || r.Header.Get("OpenAI-Beta") != "" {
+			t.Fatal("unexpected API-key endpoint or headers")
+		}
+		return &http.Response{StatusCode: http.StatusTemporaryRedirect, Header: http.Header{"Location": {"https://api.openai.com/redirect-fixture"}}, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})}
+	_, status, err := provider.requestCodex(context.Background(), Credential{AccessToken: "fixture", AccountID: "subscription-fixture", apiKeyMode: true}, DefaultModel, []codexInputItem{{Type: "message"}}, false)
+	if calls != 1 || status != http.StatusTemporaryRedirect || err == nil {
+		t.Fatalf("unexpected redirect result: calls=%d status=%d err=%v", calls, status, err)
 	}
 }

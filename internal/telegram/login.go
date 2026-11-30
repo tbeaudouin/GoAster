@@ -13,9 +13,14 @@ import (
 
 	"goaster/internal/controltransport"
 	"goaster/internal/diagnostics"
+	"goaster/internal/telegramcommands"
 )
 
 const loginResponseLimit = 1 << 20
+
+const telegramLoginUsage = telegramLoginCommand + " " + telegramcommands.LoginSubscription + " — Start ChatGPT subscription sign-in.\n" +
+	telegramLoginCommand + " " + telegramcommands.LoginAPIKey + " — Switch to API-key mode if OPENAI_API_KEY is saved. If missing, add it through private /env, then retry.\n" +
+	"Do not attach files to /login or paste keys into chat."
 
 type loginAgentOutcome uint8
 
@@ -29,10 +34,10 @@ const (
 
 func isLoginCommand(text string) bool {
 	fields := strings.Fields(text)
-	return len(fields) > 0 && (fields[0] == telegramLoginCommand || strings.HasPrefix(fields[0], telegramLoginCommand+"@"))
+	return len(fields) > 0 && fields[0] == telegramLoginCommand
 }
 
-func (a *adapter) runLogin(ctx context.Context, m message) {
+func (a *adapter) runLogin(ctx context.Context, m message, mode string) {
 	key := telegramTurnKeyForMessage(m)
 	a.turnMu.Lock()
 	if a.restarting {
@@ -60,7 +65,7 @@ func (a *adapter) runLogin(ctx context.Context, m message) {
 	a.loginActive = true
 	a.turnMu.Unlock()
 
-	outcome, _ := a.loginAgent(turnCtx, m.Chat.ID)
+	outcome, _ := a.loginAgent(turnCtx, m.Chat.ID, mode)
 	a.turnMu.Lock()
 	turns := a.activeTurns[key]
 	for index, turn := range turns {
@@ -93,13 +98,17 @@ func (a *adapter) runLogin(ctx context.Context, m message) {
 	}
 }
 
-func (a *adapter) loginAgent(ctx context.Context, chatID int64) (loginAgentOutcome, error) {
+func (a *adapter) loginAgent(ctx context.Context, chatID int64, mode string) (loginAgentOutcome, error) {
 	if a == nil || a.agent == nil {
 		return telegramLoginProtocolFailure(errors.New("remote agent client is unavailable"), "", "")
 	}
 	requestContext, cancel := context.WithTimeout(ctx, 16*time.Minute)
 	defer cancel()
-	request, err := http.NewRequestWithContext(requestContext, http.MethodPost, "http://127.0.0.1:8765"+controltransport.LoginPath, nil)
+	path := controltransport.LoginPath
+	if mode == controltransport.LoginModeAPIKey {
+		path = controltransport.LoginAPIKeyPath
+	}
+	request, err := http.NewRequestWithContext(requestContext, http.MethodPost, "http://127.0.0.1:8765"+path, nil)
 	if err != nil {
 		return telegramLoginProtocolFailure(fmt.Errorf("build login request: %w", err), "", "")
 	}
@@ -118,6 +127,12 @@ func (a *adapter) loginAgent(ctx context.Context, chatID int64) (loginAgentOutco
 	requestReference := diagnostics.RequestReference(response.Header.Get(telegramAgentRequestReferenceHeader))
 	if response.StatusCode == http.StatusConflict {
 		return loginAgentBusy, nil
+	}
+	if mode == controltransport.LoginModeAPIKey && response.StatusCode == http.StatusUnprocessableEntity {
+		if err := a.send(requestContext, chatID, "OPENAI_API_KEY is not set. Add it through private /env, then retry /login openaiapikey. The authentication mode was not changed."); err != nil {
+			return loginAgentUnknown, err
+		}
+		return loginAgentCompleted, nil
 	}
 	if response.StatusCode != http.StatusOK {
 		return telegramLoginProtocolFailure(fmt.Errorf("login agent returned status %s", response.Status), response.Status, requestReference)

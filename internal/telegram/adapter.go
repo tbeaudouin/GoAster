@@ -204,7 +204,7 @@ const (
 	telegramStartCommand                   = telegramcommands.StartCommand
 	telegramHelpCommand                    = telegramcommands.HelpCommand
 	telegramStopCommand                    = telegramcommands.StopCommand
-	telegramLoginCommand                   = telegramcommands.OpenAILoginCommand
+	telegramLoginCommand                   = telegramcommands.LoginCommand
 	telegramEnvironmentCommand             = telegramcommands.EnvironmentCommand
 	telegramGetEnvironmentCommand          = telegramcommands.GetEnvironmentCommand
 	telegramEnvironmentAcceptKeyword       = "ACCEPT"
@@ -763,15 +763,23 @@ func (a *adapter) handle(ctx context.Context, m *message) {
 	}
 	if isLoginCommand(text) {
 		signalStarted()
-		if text != telegramLoginCommand || hasAttachment {
-			a.send(ctx, m.Chat.ID, "Use /openailogin in a private chat without arguments or attachments.")
-			return
-		}
 		if m.Chat.Type != "private" {
 			a.send(ctx, m.Chat.ID, "OpenAI login is available only in a private chat.")
 			return
 		}
-		a.runLogin(ctx, *m)
+		fields := strings.Fields(text)
+		if hasAttachment || len(fields) != 2 {
+			a.send(ctx, m.Chat.ID, telegramLoginUsage)
+			return
+		}
+		switch fields[1] {
+		case telegramcommands.LoginSubscription:
+			a.runLogin(ctx, *m, controltransport.LoginModeSubscription)
+		case telegramcommands.LoginAPIKey:
+			a.runLogin(ctx, *m, controltransport.LoginModeAPIKey)
+		default:
+			a.send(ctx, m.Chat.ID, telegramLoginUsage)
+		}
 		return
 	}
 	if chat.ValidClearCommand(text) && !hasAttachment && ctx.Value(telegramOrderedClearKey{}) == nil {

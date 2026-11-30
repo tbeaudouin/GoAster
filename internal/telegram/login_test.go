@@ -51,7 +51,7 @@ func TestPrivateOwnerLoginStreamsInstructionsWithoutReadinessCheck(t *testing.T)
 			return response(http.StatusOK, `{"type":"output","text":"Open https://auth.example/device\nEnter this one-time code: PRIVATE-CODE\nWaiting...\n"}`+"\n"+`{"type":"complete","text":"OpenAI subscription authentication complete."}`+"\n"), nil
 		}),
 	}
-	a.handle(context.Background(), privateMessage(42, telegramLoginCommand+"@ExampleBot"))
+	a.handle(context.Background(), privateMessage(42, telegramLoginCommand+"@ExampleBot openaisubscription"))
 	sentMu.Lock()
 	got := append([]string(nil), sent...)
 	sentMu.Unlock()
@@ -83,17 +83,15 @@ func TestLoginRequiresPrivateOwnerAndExactInvocation(t *testing.T) {
 	a.handle(context.Background(), privateMessage(99, telegramLoginCommand))
 	a.handle(context.Background(), textMessage(42, -100, "group", telegramLoginCommand))
 	a.handle(context.Background(), privateMessage(42, telegramLoginCommand+" extra"))
-	if agentCalls != 0 || len(sent) != 2 || sent[0] != "OpenAI login is available only in a private chat." || sent[1] != "Use /openailogin in a private chat without arguments or attachments." {
+	a.handle(context.Background(), privateMessage(42, telegramLoginCommand))
+	if agentCalls != 0 || len(sent) != 3 || sent[0] != "OpenAI login is available only in a private chat." || sent[1] != telegramLoginUsage || sent[2] != telegramLoginUsage || !strings.Contains(sent[2], "/login openaisubscription") || !strings.Contains(sent[2], "/login openaiapikey") {
 		t.Fatalf("agent calls=%d messages=%q", agentCalls, sent)
 	}
 }
 
-func TestLegacyLoginIsNotRecognizedAsTelegramLoginCommand(t *testing.T) {
-	if isLoginCommand("/login") {
-		t.Fatal("legacy /login was recognized as the Telegram login control command")
-	}
-	if !isLoginCommand("/openailogin") || !isLoginCommand("/openailogin@ExampleBot") {
-		t.Fatal("/openailogin command spellings were not recognized")
+func TestLegacyOpenAILoginIsNotRecognized(t *testing.T) {
+	if isLoginCommand("/openailogin") || isLoginCommand("/openailogin@ExampleBot") {
+		t.Fatal("removed /openailogin command was recognized")
 	}
 }
 
@@ -130,7 +128,7 @@ func TestStopCancelsPrivateOwnerLogin(t *testing.T) {
 	}
 	done := make(chan struct{})
 	go func() {
-		a.handle(context.Background(), privateMessage(42, telegramLoginCommand))
+		a.handle(context.Background(), privateMessage(42, telegramLoginCommand+" openaisubscription"))
 		close(done)
 	}()
 	select {
@@ -149,7 +147,7 @@ func TestStopCancelsPrivateOwnerLogin(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("canceled login did not finish")
 	}
-	a.handle(context.Background(), privateMessage(42, telegramLoginCommand))
+	a.handle(context.Background(), privateMessage(42, telegramLoginCommand+" openaisubscription"))
 	if len(sent) != 2 || sent[0] != telegramStopMessage || !strings.Contains(sent[1], "authentication complete") {
 		t.Fatalf("cancellation messages = %q", sent)
 	}
@@ -175,11 +173,11 @@ func TestLoginDoesNotReplayUncertainTransportOutcome(t *testing.T) {
 			return nil, errors.New("connection lost after dispatch")
 		}),
 	}
-	a.handle(context.Background(), privateMessage(42, telegramLoginCommand))
+	a.handle(context.Background(), privateMessage(42, telegramLoginCommand+" openaisubscription"))
 	if loginCalls != 1 {
 		t.Fatalf("automatic retry: login calls=%d", loginCalls)
 	}
-	a.handle(context.Background(), privateMessage(42, telegramLoginCommand))
+	a.handle(context.Background(), privateMessage(42, telegramLoginCommand+" openaisubscription"))
 	if loginCalls != 2 || len(sent) != 2 || !strings.Contains(sent[0], "outcome is unknown") || !strings.Contains(sent[1], "outcome is unknown") {
 		t.Fatalf("login calls=%d messages=%q", loginCalls, sent)
 	}
@@ -192,11 +190,38 @@ func TestLoginTransportDiagnosticsRedactPrivateCause(t *testing.T) {
 	a := &adapter{agent: doerFunc(func(*http.Request) (*http.Response, error) {
 		return nil, errors.New(`transport token=LOGIN_TOKEN private device detail`)
 	})}
-	outcome, err := a.loginAgent(context.Background(), 42)
+	outcome, err := a.loginAgent(context.Background(), 42, controltransport.LoginModeSubscription)
 	if outcome != loginAgentUnknown || err == nil {
 		t.Fatalf("login transport outcome=%v error=%v", outcome, err)
 	}
 	if !strings.Contains(logs.String(), "ERROR operation=telegram.agent.login") || strings.Contains(logs.String(), "LOGIN_TOKEN") || strings.Contains(logs.String(), "private device detail") {
 		t.Fatalf("login transport diagnostic = %q", logs.String())
+	}
+}
+
+func TestAPIKeyLoginUsesSeparateControlPathAndGuidesMissingKey(t *testing.T) {
+	var sent string
+	calls := 0
+	a := &adapter{
+		pairing: &pairing{userID: 42}, apiBase: "https://example.invalid",
+		client: doerFunc(func(r *http.Request) (*http.Response, error) {
+			var payload struct{ Text string }
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				return nil, err
+			}
+			sent = payload.Text
+			return response(http.StatusOK, `{"ok":true,"result":{}}`), nil
+		}),
+		agent: doerFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if r.URL.Path != controltransport.LoginAPIKeyPath {
+				t.Fatalf("wrong API-key login path: %s", r.URL.Path)
+			}
+			return response(http.StatusUnprocessableEntity, "API key missing"), nil
+		}),
+	}
+	a.handle(context.Background(), privateMessage(42, "/login openaiapikey"))
+	if calls != 1 || !strings.Contains(sent, "private /env") || !strings.Contains(sent, "mode was not changed") {
+		t.Fatalf("API-key calls=%d message=%q", calls, sent)
 	}
 }

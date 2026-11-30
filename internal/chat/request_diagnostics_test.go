@@ -114,7 +114,7 @@ func TestRequestFailureDiagnosticIncludesUnderlyingErrorAndContext(t *testing.T)
 			}
 		})
 	}
-	if requestFailureAuthentication != "Authentication is required to continue. Check your OpenAI sign-in and account status." {
+	if requestFailureAuthentication != "Authentication is required to continue. Check your OpenAI sign-in or API key and account status." {
 		t.Fatalf("authentication advice is not neutral: %q", requestFailureAuthentication)
 	}
 	if !strings.Contains(requestUncertaintyWarning, "Before continuing or retrying, check whether any actions completed and verify external state.") {
