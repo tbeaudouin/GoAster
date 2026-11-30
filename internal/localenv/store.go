@@ -17,9 +17,12 @@ import (
 )
 
 const (
-	directoryName = ".goaster"
-	fileName      = "env"
-	maxLineSize   = 1024 * 1024
+	OpenAIKeyName    = "OPENAI_API_KEY"
+	OpenAIModeName   = "GOASTER_OPENAI_AUTH_MODE"
+	OpenAIAPIKeyMode = "api-key"
+	directoryName    = ".goaster"
+	fileName         = "env"
+	maxLineSize      = 1024 * 1024
 	// MaxFileBytes bounds both imported environment documents and the saved
 	// settings file.
 	MaxFileBytes = 1024 * 1024
@@ -63,6 +66,8 @@ func NewStoreAt(path string) *Store {
 }
 
 // ReadSavedFile returns the default saved environment file as bounded bytes.
+// Provider authentication settings are excluded so this download can be
+// imported during migration without transferring the OpenAI key or mode.
 // It validates the private file and its settings without returning values in
 // an error. A missing file returns empty bytes. Callers must keep the returned
 // bytes out of model and log paths.
@@ -71,7 +76,22 @@ func ReadSavedFile() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return store.readSavedFile()
+	data, err := store.readSavedFile()
+	if err != nil || len(data) == 0 {
+		return data, err
+	}
+	values, err := Parse(string(data))
+	if err != nil {
+		return nil, err
+	}
+	_, hasKey := values[OpenAIKeyName]
+	_, hasMode := values[OpenAIModeName]
+	if !hasKey && !hasMode {
+		return data, nil
+	}
+	delete(values, OpenAIKeyName)
+	delete(values, OpenAIModeName)
+	return encode(values), nil
 }
 
 // Values returns a copy of the values loaded or saved by this store.

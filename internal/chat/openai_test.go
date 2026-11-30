@@ -2180,3 +2180,62 @@ func TestCredentialWriterCrossProcessLock(t *testing.T) {
 		t.Fatalf("serialized save failed: %v", err)
 	}
 }
+
+func TestExplicitAPIKeyCredentialSelection(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("OPENAI_API_KEY", "ambient-key-must-not-be-used")
+	store, err := localenv.NewStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Load(); err != nil {
+		t.Fatal(err)
+	}
+	provider := NewCodexProvider(CredentialStore{Path: filepath.Join(t.TempDir(), "missing-auth.json")})
+	if _, err := provider.credential(context.Background()); !errors.Is(err, ErrLoginRequired) {
+		t.Fatalf("missing mode must use subscription authentication, got %v", err)
+	}
+	if _, err := store.UpsertIfUnchanged(localenv.Digest(store.Values()), map[string]string{"GOASTER_OPENAI_AUTH_MODE": "api-key", "OPENAI_API_KEY": "test-key"}); err != nil {
+		t.Fatal(err)
+	}
+	credential, err := provider.credential(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !credential.apiKeyMode || credential.AccessToken != "test-key" {
+		t.Fatal("explicit API-key mode did not select the saved key")
+	}
+	if err := store.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertIfUnchanged(localenv.Digest(store.Values()), map[string]string{"GOASTER_OPENAI_AUTH_MODE": "unexpected"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.credential(context.Background()); err == nil {
+		t.Fatal("unknown mode must fail closed")
+	}
+}
+
+func TestProviderCredentialsExcludedFromShellContext(t *testing.T) {
+	ctx := WithShellEnvironment(context.Background(), map[string]string{localenv.OpenAIKeyName: "fixture", localenv.OpenAIModeName: localenv.OpenAIAPIKeyMode, "OTHER": "keep"})
+	values := shellEnvironmentFromContext(ctx)
+	if len(values) != 1 || values["OTHER"] != "keep" {
+		t.Fatal("unexpected shell environment")
+	}
+}
+
+func TestAPIKeyResponsesRequestDoesNotFollowRedirect(t *testing.T) {
+	provider := NewCodexProvider(CredentialStore{})
+	calls := 0
+	provider.httpClient = &http.Client{Transport: errorLoggingRoundTripper(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.String() != openAIAPIURL || r.Header.Get("Authorization") != "Bearer fixture" || r.Header.Get("ChatGPT-Account-ID") != "" || r.Header.Get("originator") != "" || r.Header.Get("OpenAI-Beta") != "" {
+			t.Fatal("unexpected API-key endpoint or headers")
+		}
+		return &http.Response{StatusCode: http.StatusTemporaryRedirect, Header: http.Header{"Location": {"https://api.openai.com/redirect-fixture"}}, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})}
+	_, status, err := provider.requestCodex(context.Background(), Credential{AccessToken: "fixture", AccountID: "subscription-fixture", apiKeyMode: true}, DefaultModel, []codexInputItem{{Type: "message"}}, false)
+	if calls != 1 || status != http.StatusTemporaryRedirect || err == nil {
+		t.Fatalf("unexpected redirect result: calls=%d status=%d err=%v", calls, status, err)
+	}
+}

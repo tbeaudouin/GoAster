@@ -2,7 +2,7 @@
 
 [Set up your agent on the GoAster website](https://goaster.fly.dev) in **about 5 minutes**.
 
-> GoAster is completely free. You only pay for your Hetzner server and OpenAI subscription.
+> GoAster is completely free. You only pay for your Hetzner server and OpenAI access. Use an eligible ChatGPT subscription or an OpenAI API key with separately billed API usage.
 
 ## ✨ Meet GoAster
 

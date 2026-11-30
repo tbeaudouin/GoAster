@@ -110,6 +110,15 @@ func (r *countingReader) Read(p []byte) (int, error) {
 }
 
 func main() {
+	// Internal setup protocol: the secret arrives only over stdin from the
+	// pinned setup SSH connection, never in arguments or environment.
+	if len(os.Args) == 2 && os.Args[1] == "setup-openai-api-key" {
+		if err := provisionOpenAIAPIKey(os.Stdin); err != nil {
+			fmt.Fprintln(os.Stderr, "agent: could not save OpenAI API-key settings")
+			os.Exit(1)
+		}
+		return
+	}
 	store, err := agentCredentialStore(os.UserHomeDir)
 	if err != nil {
 		if len(os.Args) > 1 && os.Args[1] == "test-model" {
@@ -132,6 +141,31 @@ func main() {
 		fmt.Fprintln(os.Stderr, "agent: operation failed")
 		os.Exit(1)
 	}
+}
+
+func provisionOpenAIAPIKey(input io.Reader) error {
+	const maxKeyBytes = 512
+	data, err := io.ReadAll(io.LimitReader(input, maxKeyBytes+1))
+	if err != nil || len(data) == 0 || len(data) > maxKeyBytes {
+		return errors.New("invalid OpenAI API-key input")
+	}
+	for _, b := range data {
+		if b < 33 || b > 126 {
+			return errors.New("invalid OpenAI API-key input")
+		}
+	}
+	store, err := localenv.NewStore()
+	if err != nil {
+		return err
+	}
+	if err := store.Load(); err != nil {
+		return err
+	}
+	_, err = store.UpsertIfUnchanged(localenv.Digest(store.Values()), map[string]string{
+		localenv.OpenAIModeName: localenv.OpenAIAPIKeyMode,
+		localenv.OpenAIKeyName:  string(data),
+	})
+	return err
 }
 
 func modelTestStartupFailure(output io.Writer, cause error) error {
