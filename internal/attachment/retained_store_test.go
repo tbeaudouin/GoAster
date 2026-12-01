@@ -14,11 +14,11 @@ func TestRetainedStoreLifecycle(t *testing.T) {
 	scope := RetainedScope{ChatID: 123, ThreadID: 4}
 	in := Incoming{Type: "document", Filename: "report.txt", Size: 5, Data: []byte("hello")}
 	var saved RetainedFile
-	err := WithRetainedScope(root, scope, func(l RetainedLease) error { var err error; saved, err = l.Retain(in); return err })
+	err := WithRetainedScope(root, scope, func(l RetainedLease) error { var err error; saved, err = l.RetainTelegram(in, 1234); return err })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.ID == "" || saved.Metadata.Filename != in.Filename || !saved.Expires.Equal(saved.Created.Add(RetainedTTL)) {
+	if saved.TelegramMessageID != 1234 || saved.ID == "" || saved.Metadata.Filename != in.Filename || !saved.Expires.Equal(saved.Created.Add(RetainedTTL)) {
 		t.Fatal(saved)
 	}
 	err = WithRetainedScope(root, scope, func(l RetainedLease) error {

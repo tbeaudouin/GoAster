@@ -1971,55 +1971,48 @@ func TestTelegramReplyContextForwardedOnlyForAuthorizedTurns(t *testing.T) {
 	}
 }
 
-func TestTelegramReplyAttachmentDownloadAndConflict(t *testing.T) {
-	var forwarded int
-	var sent []string
-	var downloaded int
+func TestTelegramReplyAttachmentUsesIndexWithoutDownload(t *testing.T) {
+	var downloads, forwarded int
 	a := adapter{token: testToken, pairing: &pairing{userID: 42}, apiBase: "https://example.invalid",
 		client: doerFunc(func(r *http.Request) (*http.Response, error) {
-			switch {
-			case strings.HasSuffix(r.URL.Path, "/getFile"):
-				downloaded++
+			if strings.HasSuffix(r.URL.Path, "/getFile") {
+				downloads++
 				return response(200, `{"ok":true,"result":{"file_size":5,"file_path":"documents/a.txt"}}`), nil
-			case strings.HasPrefix(r.URL.Path, "/file/bot"):
-				return response(200, "hello"), nil
-			case strings.HasSuffix(r.URL.Path, "/sendMessage"):
-				var p struct {
-					Text string `json:"text"`
-				}
-				if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
-					t.Fatal(err)
-				}
-				sent = append(sent, p.Text)
-				return response(200, `{"ok":true,"result":{}}`), nil
-			default:
-				return response(200, `{"ok":true,"result":true}`), nil
 			}
+			if strings.HasPrefix(r.URL.Path, "/file/bot") {
+				return response(200, "hello"), nil
+			}
+			return response(200, `{"ok":true,"result":{}}`), nil
 		}),
 		agent: doerFunc(func(r *http.Request) (*http.Response, error) {
 			var p struct {
-				Message     string                `json:"message"`
-				Attachments []attachment.Incoming `json:"attachments"`
+				Message                   string                `json:"message"`
+				Attachments               []attachment.Incoming `json:"attachments"`
+				TelegramMessageID         int64                 `json:"telegram_message_id"`
+				TelegramReplyAttachmentID int64                 `json:"telegram_reply_attachment_id"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 				t.Fatal(err)
 			}
-			if len(p.Attachments) != 1 || string(p.Attachments[0].Data) != "hello" || !strings.Contains(p.Message, "replied-to message") {
-				t.Fatal("reply attachment not delivered")
+			if p.TelegramReplyAttachmentID != 17 || !strings.Contains(p.Message, "replied-to message") {
+				t.Fatalf("missing reply identity: %+v", p)
+			}
+			if forwarded == 0 && len(p.Attachments) != 0 {
+				t.Fatal("quoted file was downloaded")
+			}
+			if forwarded == 1 && (p.TelegramMessageID != 18 || len(p.Attachments) != 1) {
+				t.Fatal("current upload not delivered")
 			}
 			forwarded++
 			return response(200, "{\"type\":\"final\",\"reply\":\"ok\"}\n"), nil
-		}),
-	}
+		})}
 	m := privateMessage(42, "inspect this")
-	m.ReplyTo = json.RawMessage(`{"chat":{"id":42,"type":"private"},"caption":"a file","document":{"file_id":"abc","file_name":"a.txt","mime_type":"text/plain","file_size":5}}`)
+	m.MessageID = 18
+	m.ReplyTo = json.RawMessage(`{"message_id":17,"chat":{"id":42,"type":"private"},"caption":"a file","document":{"file_id":"abc","file_name":"a.txt","file_size":5}}`)
 	a.handle(context.Background(), m)
-	if forwarded != 1 || downloaded != 1 {
-		t.Fatalf("forwarded=%d downloaded=%d", forwarded, downloaded)
-	}
-	m.Document = &document{FileID: "new", FileName: "new.txt"}
+	m.Document = &document{FileID: "new", FileName: "new.txt", FileSize: 5}
 	a.handle(context.Background(), m)
-	if forwarded != 1 || downloaded != 1 || len(sent) < 2 || !strings.Contains(sent[len(sent)-1], "Only one attachment") {
-		t.Fatal("attachment conflict not safely rejected")
+	if forwarded != 2 || downloads != 1 {
+		t.Fatalf("forwarded=%d downloads=%d", forwarded, downloads)
 	}
 }

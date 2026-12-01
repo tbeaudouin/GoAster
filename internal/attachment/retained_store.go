@@ -34,21 +34,23 @@ type RetainedScope struct {
 // RetainedFile is a verified reference, valid only while WithRetainedScope holds its lease.
 // Metadata.Validate is for temporary files and does not validate these references.
 type RetainedFile struct {
-	ID       string
-	Metadata Metadata
-	SHA256   string
-	Created  time.Time
-	Expires  time.Time
+	TelegramMessageID int64
+	ID                string
+	Metadata          Metadata
+	SHA256            string
+	Created           time.Time
+	Expires           time.Time
 }
 type retainedRecord struct {
-	ID       string    `json:"id"`
-	Type     string    `json:"type"`
-	Filename string    `json:"filename"`
-	MIMEType string    `json:"mime_type"`
-	Size     int64     `json:"size"`
-	SHA256   string    `json:"sha256"`
-	Created  time.Time `json:"created"`
-	Expires  time.Time `json:"expires"`
+	TelegramMessageID int64     `json:"telegram_message_id,omitempty"`
+	ID                string    `json:"id"`
+	Type              string    `json:"type"`
+	Filename          string    `json:"filename"`
+	MIMEType          string    `json:"mime_type"`
+	Size              int64     `json:"size"`
+	SHA256            string    `json:"sha256"`
+	Created           time.Time `json:"created"`
+	Expires           time.Time `json:"expires"`
 }
 
 // RetainedLease must only be used inside its WithRetainedScope callback.
@@ -247,7 +249,7 @@ func readRetained(fsys fs.FS, lstat func(string) (os.FileInfo, error), id, dir s
 		return RetainedFile{}, errors.New("invalid retained metadata trailing data")
 	}
 	digest, err := hex.DecodeString(rec.SHA256)
-	if rec.ID != id || err != nil || len(digest) != sha256.Size || hex.EncodeToString(digest) != rec.SHA256 || rec.Created.IsZero() || !rec.Expires.Equal(rec.Created.Add(RetainedTTL)) {
+	if rec.TelegramMessageID < 0 || rec.ID != id || err != nil || len(digest) != sha256.Size || hex.EncodeToString(digest) != rec.SHA256 || rec.Created.IsZero() || !rec.Expires.Equal(rec.Created.Add(RetainedTTL)) {
 		return RetainedFile{}, errors.New("invalid retained metadata")
 	}
 	if err := validateFields(rec.Type, rec.Filename, rec.MIMEType, rec.Size); err != nil {
@@ -276,11 +278,19 @@ func readRetained(fsys fs.FS, lstat func(string) (os.FileInfo, error), id, dir s
 	if n != rec.Size || hex.EncodeToString(h.Sum(nil)) != rec.SHA256 {
 		return RetainedFile{}, errors.New("retained content integrity mismatch")
 	}
-	return RetainedFile{ID: id, Metadata: Metadata{Type: rec.Type, Filename: rec.Filename, MIMEType: rec.MIMEType, Size: rec.Size, Path: filepath.Join(dir, "content")}, SHA256: rec.SHA256, Created: rec.Created, Expires: rec.Expires}, nil
+	return RetainedFile{TelegramMessageID: rec.TelegramMessageID, ID: id, Metadata: Metadata{Type: rec.Type, Filename: rec.Filename, MIMEType: rec.MIMEType, Size: rec.Size, Path: filepath.Join(dir, "content")}, SHA256: rec.SHA256, Created: rec.Created, Expires: rec.Expires}, nil
 }
 
 // Retain validates and persists one upload, rejecting it when either quota is full.
 func (l RetainedLease) Retain(in Incoming) (RetainedFile, error) {
+	return l.RetainTelegram(in, 0)
+}
+
+// RetainTelegram associates a validated upload with its originating message.
+func (l RetainedLease) RetainTelegram(in Incoming, messageID int64) (RetainedFile, error) {
+	if messageID < 0 {
+		return RetainedFile{}, errors.New("invalid Telegram message ID")
+	}
 	m, err := in.Validate()
 	if err != nil {
 		return RetainedFile{}, fmt.Errorf("validate retained upload: %w", err)
@@ -299,7 +309,7 @@ func (l RetainedLease) Retain(in Incoming) (RetainedFile, error) {
 	id := hex.EncodeToString(random[:])
 	now := time.Now().UTC()
 	sum := sha256.Sum256(in.Data)
-	rec := retainedRecord{ID: id, Type: m.Type, Filename: m.Filename, MIMEType: m.MIMEType, Size: m.Size, SHA256: hex.EncodeToString(sum[:]), Created: now, Expires: now.Add(RetainedTTL)}
+	rec := retainedRecord{TelegramMessageID: messageID, ID: id, Type: m.Type, Filename: m.Filename, MIMEType: m.MIMEType, Size: m.Size, SHA256: hex.EncodeToString(sum[:]), Created: now, Expires: now.Add(RetainedTTL)}
 	data, err := json.Marshal(rec)
 	if err != nil {
 		return RetainedFile{}, fmt.Errorf("encode retained metadata: %w", err)
@@ -335,7 +345,7 @@ func (l RetainedLease) Retain(in Incoming) (RetainedFile, error) {
 	}
 	ok = true
 	m.Path = filepath.Join(l.root, l.scope, id, "content")
-	return RetainedFile{ID: id, Metadata: m, SHA256: rec.SHA256, Created: now, Expires: rec.Expires}, nil
+	return RetainedFile{TelegramMessageID: messageID, ID: id, Metadata: m, SHA256: rec.SHA256, Created: now, Expires: rec.Expires}, nil
 }
 
 func retainedQuotaAllows(files []RetainedFile, added int64) bool {

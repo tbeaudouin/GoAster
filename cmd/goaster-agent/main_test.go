@@ -2325,3 +2325,47 @@ func TestLoginSwitchesProtectedOpenAIMode(t *testing.T) {
 		t.Fatal("switching modes changed the saved key")
 	}
 }
+
+func TestTelegramReplyUsesScopedRetainedUpload(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var seen string
+	h := handler(inspectingProvider(func(_ context.Context, message string) (string, error) { seen = message; return "ok", nil }), readyAuth)
+	post := func(chatID, threadID, uploadID, replyID int64, items []attachment.Incoming) {
+		t.Helper()
+		b, err := json.Marshal(map[string]any{"message": "inspect", "chat_id": chatID, "thread_id": threadID, "telegram_message_id": uploadID, "telegram_reply_attachment_id": replyID, "attachments": items})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8765/chat", bytes.NewReader(b))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set(controlAuthorizationHeader, testControlSecret)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", w.Code, w.Body.String())
+		}
+	}
+	item := attachment.Incoming{Type: "document", Filename: "x.txt", Size: 1, Data: []byte("x")}
+	post(901, 3, 77, 0, []attachment.Incoming{item})
+	post(901, 3, 0, 77, nil)
+	if !strings.Contains(seen, "The replied-to attachment is retained upload ID ") {
+		t.Fatal("missing matched reference")
+	}
+	post(901, 4, 0, 77, nil)
+	if !strings.Contains(seen, "replied-to attachment is unavailable") {
+		t.Fatal("cross-topic attachment matched")
+	}
+	post(902, 3, 0, 77, nil)
+	if !strings.Contains(seen, "replied-to attachment is unavailable") {
+		t.Fatal("cross-chat attachment matched")
+	}
+	post(901, 3, 78, 77, []attachment.Incoming{item})
+	if !strings.Contains(seen, "The replied-to attachment is retained upload ID ") {
+		t.Fatal("current upload prevented matching")
+	}
+	post(901, 3, 77, 0, []attachment.Incoming{item})
+	post(901, 3, 0, 77, nil)
+	if !strings.Contains(seen, "replied-to attachment is unavailable") {
+		t.Fatal("ambiguous match accepted")
+	}
+}

@@ -61,6 +61,7 @@ type update struct {
 type telegramBotCommand = telegramcommands.MenuCommand
 
 type message struct {
+	MessageID       int64           `json:"message_id"`
 	ReplyTo         json.RawMessage `json:"reply_to_message"`
 	ExternalReply   json.RawMessage `json:"external_reply"`
 	Date            int64           `json:"date"`
@@ -1102,15 +1103,7 @@ func (a *adapter) handle(ctx context.Context, m *message) {
 		}
 	}
 	replyText, replyMessage := telegramReplyContext(m, a.token)
-	if m.hasAttachment() && replyMessage.hasAttachment() {
-		sendFinal("Only one attachment can be processed per message. Please send your request without a new attachment, or upload the files separately.")
-		return
-	}
-	source := m
-	if replyMessage.hasAttachment() {
-		source = &replyMessage
-	}
-	attachments, err := a.downloadAttachments(ctx, source)
+	attachments, err := a.downloadAttachments(ctx, m)
 	if err != nil {
 		if errors.Is(err, attachment.ErrUnsupportedImage) {
 			sendFinal("That image format is unsupported. Supported image formats are JPEG, PNG, GIF, and WebP.")
@@ -1122,7 +1115,14 @@ func (a *adapter) handle(ctx context.Context, m *message) {
 	if replyText != "" {
 		text += "\n\n" + replyText
 	}
-	reply, err := a.askAgent(context.WithValue(ctx, agentChatTypeKey{}, m.Chat.Type), text, m.Chat.ID, attachments, showToolCall)
+	agentCtx := context.WithValue(ctx, agentChatTypeKey{}, m.Chat.Type)
+	if m.MessageID > 0 && m.hasAttachment() {
+		agentCtx = context.WithValue(agentCtx, telegramUploadIDKey{}, m.MessageID)
+	}
+	if replyMessage.hasAttachment() {
+		agentCtx = context.WithValue(agentCtx, telegramReplyIDKey{}, replyMessage.MessageID)
+	}
+	reply, err := a.askAgent(agentCtx, text, m.Chat.ID, attachments, showToolCall)
 	if err != nil {
 		if ctx.Err() != nil {
 			return
@@ -1466,6 +1466,8 @@ func (a *adapter) askAgent(ctx context.Context, text string, chatID int64, attac
 }
 
 type agentChatTypeKey struct{}
+type telegramUploadIDKey struct{}
+type telegramReplyIDKey struct{}
 
 func askAgentWithUser(ctx context.Context, text string, chatID, userID int64, attachments []attachment.Incoming, onToolCall func(string, string), agent httpDoer, controlSecret string) (reply string, replyErr error) {
 	defer func() {
@@ -1476,14 +1478,22 @@ func askAgentWithUser(ctx context.Context, text string, chatID, userID int64, at
 	if agent == nil {
 		return "", telegramAgentFailure(errors.New("remote agent client is unavailable"), "", 0, "")
 	}
+	uploadID, _ := ctx.Value(telegramUploadIDKey{}).(int64)
+	replyID, _ := ctx.Value(telegramReplyIDKey{}).(int64)
+	// Negative marks an eligible quoted attachment whose Telegram ID was absent.
+	if ctx.Value(telegramReplyIDKey{}) != nil && replyID <= 0 {
+		replyID = -1
+	}
 	body, err := json.Marshal(struct {
-		Message     string                `json:"message"`
-		ChatID      int64                 `json:"chat_id"`
-		ChatType    string                `json:"chat_type,omitempty"`
-		ThreadID    int64                 `json:"thread_id,omitempty"`
-		UserID      int64                 `json:"user_id,omitempty"`
-		Attachments []attachment.Incoming `json:"attachments,omitempty"`
-	}{Message: text, ChatID: chatID, ChatType: agentChatType(ctx), ThreadID: telegramThreadID(ctx), UserID: userID, Attachments: attachments})
+		TelegramMessageID         int64                 `json:"telegram_message_id,omitempty"`
+		TelegramReplyAttachmentID int64                 `json:"telegram_reply_attachment_id,omitempty"`
+		Message                   string                `json:"message"`
+		ChatID                    int64                 `json:"chat_id"`
+		ChatType                  string                `json:"chat_type,omitempty"`
+		ThreadID                  int64                 `json:"thread_id,omitempty"`
+		UserID                    int64                 `json:"user_id,omitempty"`
+		Attachments               []attachment.Incoming `json:"attachments,omitempty"`
+	}{TelegramMessageID: uploadID, TelegramReplyAttachmentID: replyID, Message: text, ChatID: chatID, ChatType: agentChatType(ctx), ThreadID: telegramThreadID(ctx), UserID: userID, Attachments: attachments})
 	if err != nil {
 		return "", telegramAgentFailure(fmt.Errorf("encode agent request: %w", err), "", 0, "")
 	}
