@@ -248,3 +248,69 @@ func TestVoiceMissingKeyAndKeyStoreFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestAudioFileRoutesTranscriptToGroup(t *testing.T) {
+	var got string
+	var forwarded struct {
+		Message  string `json:"message"`
+		ThreadID int64  `json:"thread_id"`
+	}
+	a := &adapter{token: testToken, pairing: &pairing{userID: 42}, apiBase: "https://example.invalid", voiceKey: func() (string, error) { return "test-key", nil }}
+	a.client = doerFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/getFile"):
+			return response(200, `{"ok":true,"result":{"file_path":"audio/a.mp3","file_size":5}}`), nil
+		case strings.HasPrefix(r.URL.Path, "/file/bot"):
+			return response(200, "audio"), nil
+		default:
+			return response(200, `{"ok":true,"result":{}}`), nil
+		}
+	})
+	a.voiceClient = doerFunc(func(r *http.Request) (*http.Response, error) {
+		if err := r.ParseMultipartForm(1024); err != nil {
+			t.Fatal(err)
+		}
+		f, h, err := r.FormFile("file")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		got = h.Filename
+		return response(200, `{"text":"audio transcript"}`), nil
+	})
+	a.agent = doerFunc(func(r *http.Request) (*http.Response, error) {
+		if err := json.NewDecoder(r.Body).Decode(&forwarded); err != nil {
+			t.Fatal(err)
+		}
+		return response(200, "{\"type\":\"final\",\"reply\":\"ok\"}\n"), nil
+	})
+	var m message
+	if err := json.Unmarshal([]byte(`{"audio":{"file_id":"a","file_size":5,"duration":3,"file_name":"private.MP3"},"message_thread_id":7,"chat":{"id":-100,"type":"supergroup"},"from":{"id":42}}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	a.handle(context.Background(), &m)
+	if got != "audio.mp3" || forwarded.Message != "audio transcript" || forwarded.ThreadID != 7 {
+		t.Fatalf("audio route failed: filename %q message %q thread %d", got, forwarded.Message, forwarded.ThreadID)
+	}
+}
+
+func TestAudioFileBoundsAndUnauthorized(t *testing.T) {
+	calls := 0
+	a := &adapter{token: testToken, pairing: &pairing{userID: 42}, voiceKey: func() (string, error) { calls++; return "key", nil }, client: doerFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		return response(200, `{"ok":true,"result":{}}`), nil
+	})}
+	var m message
+	if err := json.Unmarshal([]byte(`{"audio":{"file_id":"a"},"chat":{"id":99,"type":"private"},"from":{"id":99}}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	a.handle(context.Background(), &m)
+	for _, v := range []voiceNote{{FileID: "a", FileSize: voiceMaxBytes + 1}, {FileID: "a", Duration: voiceMaxDurationSeconds + 1}} {
+		if _, err := a.transcribeAudio(context.Background(), v); err == nil {
+			t.Fatal("invalid audio accepted")
+		}
+	}
+	if calls != 0 {
+		t.Fatal("unauthorized or invalid audio reached services")
+	}
+}

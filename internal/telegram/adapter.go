@@ -72,6 +72,7 @@ type message struct {
 	Photo           []photoSize     `json:"photo"`
 	Document        *document       `json:"document"`
 	Voice           *voiceNote      `json:"voice"`
+	Audio           voiceNote       `json:"audio"`
 	MediaGroupID    string          `json:"media_group_id"`
 	MessageThreadID int64           `json:"message_thread_id"`
 	Chat            struct {
@@ -89,6 +90,7 @@ type voiceNote struct {
 	FileID   string `json:"file_id"`
 	FileSize int64  `json:"file_size"`
 	Duration int64  `json:"duration"`
+	FileName string `json:"file_name"`
 }
 
 type photoSize struct {
@@ -1075,7 +1077,7 @@ func (a *adapter) handle(ctx context.Context, m *message) {
 		a.send(ctx, m.Chat.ID, "That message contains the bot token and was not sent to the agent.")
 		return
 	}
-	if text == "" && !hasAttachment && m.Voice == nil {
+	if text == "" && !hasAttachment && m.Voice == nil && m.Audio.FileID == "" {
 		return
 	}
 	stopTyping := a.startTyping(ctx, m.Chat.ID)
@@ -1111,19 +1113,23 @@ func (a *adapter) handle(ctx context.Context, m *message) {
 			a.send(ctx, m.Chat.ID, chunk)
 		}
 	}
-	if m.Voice != nil {
-		if hasAttachment || text != "" || strings.TrimSpace(m.Caption) != "" {
-			sendFinal("Please send the voice note without other media or a caption.")
+	if m.Voice != nil || m.Audio.FileID != "" {
+		if hasAttachment || text != "" || strings.TrimSpace(m.Caption) != "" || (m.Voice != nil && m.Audio.FileID != "") {
+			sendFinal("Please send the audio without other media or a caption.")
 			return
 		}
 		var err error
-		text, err = a.transcribeVoice(ctx, m.Voice)
+		if m.Voice != nil {
+			text, err = a.transcribeVoice(ctx, m.Voice)
+		} else {
+			text, err = a.transcribeAudio(ctx, m.Audio)
+		}
 		if err != nil {
 			if ctx.Err() == nil {
 				if errors.Is(err, errMissingGroqKey) {
-					sendFinal("The voice note could not be transcribed because GROQ_API_KEY is missing. Add it using /env and try again.")
+					sendFinal("The audio could not be transcribed because GROQ_API_KEY is missing. Add it using /env and try again.")
 				} else {
-					sendFinal("The voice note could not be transcribed. Check the Groq integration and try again.")
+					sendFinal("The audio could not be transcribed. Check the Groq integration and try again.")
 				}
 			}
 			return

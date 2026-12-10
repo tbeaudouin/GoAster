@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -22,8 +23,15 @@ var errMissingGroqKey = errors.New("GROQ_API_KEY is missing")
 
 // transcribeVoice keeps voice bytes in memory and never logs provider responses or credentials.
 func (a *adapter) transcribeVoice(ctx context.Context, voice *voiceNote) (string, error) {
+	if voice == nil {
+		return "", errors.New("voice transcription failed")
+	}
+	return a.transcribeAudio(ctx, *voice)
+}
+
+func (a *adapter) transcribeAudio(ctx context.Context, voice voiceNote) (string, error) {
 	fail := errors.New("voice transcription failed")
-	if voice == nil || strings.TrimSpace(voice.FileID) == "" || voice.FileSize < 0 || voice.FileSize > voiceMaxBytes || voice.Duration < 0 || voice.Duration > voiceMaxDurationSeconds {
+	if strings.TrimSpace(voice.FileID) == "" || voice.FileSize < 0 || voice.FileSize > voiceMaxBytes || voice.Duration < 0 || voice.Duration > voiceMaxDurationSeconds {
 		return "", fail
 	}
 	keySource := a.voiceKey
@@ -59,7 +67,16 @@ func (a *adapter) transcribeVoice(ctx context.Context, voice *voiceNote) (string
 	if err = form.WriteField("model", "whisper-large-v3-turbo"); err != nil {
 		return "", fail
 	}
-	part, err := form.CreateFormFile("file", "voice.ogg")
+	filename := "audio.ogg"
+	if voice.FileName != "" {
+		switch ext := strings.ToLower(filepath.Ext(voice.FileName)); ext {
+		case ".flac", ".mp3", ".mp4", ".mpeg", ".mpga", ".m4a", ".ogg", ".wav", ".webm":
+			filename = "audio" + ext
+		default:
+			return "", fail
+		}
+	}
+	part, err := form.CreateFormFile("file", filename)
 	if err != nil {
 		return "", fail
 	}
