@@ -215,3 +215,23 @@ func TestStreamEventTypeIsNotBackendType(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamFailureEventAndIncompleteReason(t *testing.T) {
+	for _, tc := range []struct{ event, want string }{
+		{`{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}`, "incomplete_reason=max_output_tokens"},
+		{`{"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"}}}`, "incomplete_reason=content_filter"},
+		{`{"type":"response.incomplete","response":{}}`, "incomplete_reason=absent"},
+		{`{"type":"response.incomplete","response":{"incomplete_details":{"reason":"sk-private-prompt"}}}`, "incomplete_reason=unrecognized"},
+		{`{"type":"response.failed","response":{"error":{"code":"overloaded","message":"sk-private-prompt"}}}`, "backend_code=overloaded"},
+	} {
+		_, err := parseCodexResponseResult([]byte("data: " + tc.event + "\n\n"))
+		var backend backendError
+		if !errors.As(err, &backend) {
+			t.Fatalf("missing backend error: %v", err)
+		}
+		got := backend.Error()
+		if !strings.Contains(got, tc.want) || !strings.Contains(got, "stream_event=response.") || strings.Contains(got, "sk-private-prompt") {
+			t.Fatalf("unexpected diagnostic %q", got)
+		}
+	}
+}

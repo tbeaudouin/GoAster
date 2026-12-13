@@ -718,6 +718,8 @@ type backendError struct {
 	codeState             string
 	requestIDState        string
 	messageState          string
+	streamEvent           string
+	incompleteReason      string
 }
 
 func (err backendError) Error() string {
@@ -734,6 +736,12 @@ func (err backendError) Error() string {
 }
 func (err backendError) DiagnosticFields() []diagnostics.Field {
 	fields := []diagnostics.Field{{Key: "reason", Value: err.prefix}}
+	if err.streamEvent != "" {
+		fields = append(fields, diagnostics.Field{Key: "stream_event", Value: err.streamEvent})
+	}
+	if err.incompleteReason != "" {
+		fields = append(fields, diagnostics.Field{Key: "incomplete_reason", Value: err.incompleteReason})
+	}
 	if err.status != 0 {
 		fields = append(fields, diagnostics.Field{Key: "status", Value: strconv.Itoa(err.status)})
 	}
@@ -3067,6 +3075,24 @@ func parseCodexStreamResponse(body []byte) (codexParsedResponse, error) {
 				rawDetail = nil
 				_ = json.Unmarshal(rawResponse["error"], &rawDetail)
 			}
+			incompleteReason := ""
+			if event.Type == "response.incomplete" {
+				var response map[string]json.RawMessage
+				var details map[string]json.RawMessage
+				_ = json.Unmarshal(rawEvent["response"], &response)
+				_ = json.Unmarshal(response["incomplete_details"], &details)
+				incompleteReason = "absent"
+				if rawFieldPresent(details, "reason") {
+					var reason string
+					_ = json.Unmarshal(details["reason"], &reason)
+					switch reason {
+					case "max_output_tokens", "content_filter":
+						incompleteReason = reason
+					default:
+						incompleteReason = "unrecognized"
+					}
+				}
+			}
 			typePresent := nestedDetail && rawFieldPresent(rawDetail, "type")
 			kind := diagnostics.BackendValue(detail.Type)
 			code := diagnostics.BackendValue(detail.Code)
@@ -3085,12 +3111,14 @@ func parseCodexStreamResponse(body []byte) (codexParsedResponse, error) {
 				Classification: classification,
 				Retryable:      retryable,
 				Cause: backendError{
-					prefix:       "Codex response failed: backend returned an error",
-					kind:         kind,
-					code:         code,
-					kindState:    backendDetailStateForValue(kind, typePresent),
-					codeState:    backendDetailStateForValue(code, rawFieldPresent(rawDetail, "code")),
-					messageState: backendDetailStateForValue("", rawFieldPresent(rawDetail, "message")),
+					prefix:           "Codex response failed: backend returned an error",
+					streamEvent:      event.Type,
+					incompleteReason: incompleteReason,
+					kind:             kind,
+					code:             code,
+					kindState:        backendDetailStateForValue(kind, typePresent),
+					codeState:        backendDetailStateForValue(code, rawFieldPresent(rawDetail, "code")),
+					messageState:     backendDetailStateForValue("", rawFieldPresent(rawDetail, "message")),
 				},
 			}
 		case "response.completed":
