@@ -13,6 +13,7 @@ const (
 	RestartCommand           = "/restart"
 	LoginCommand             = "/login"
 	LoginSubscription        = "openaisubscription"
+	LoginClaude              = "claudeapikey"
 	LoginAPIKey              = "openaiapikey"
 	StartCommand             = "/start"
 	PairCommand              = "/pair"
@@ -62,10 +63,10 @@ var catalog = []Command{
 	},
 	{
 		Name:            "login",
-		Usage:           LoginCommand + " [" + LoginSubscription + "|" + LoginAPIKey + "]",
-		HelpDescription: "Choose OpenAI subscription or API-key authentication for this instance.",
-		MenuDescription: "Choose OpenAI authentication",
-		Access:          "Paired account only, private chat only. Without an argument, shows usage. No attachments. Subscription starts device sign-in; use /stop to cancel. API-key mode requires OPENAI_API_KEY saved through /env.",
+		Usage:           LoginCommand + " [" + LoginSubscription + "|" + LoginAPIKey + "|" + LoginClaude + "]",
+		HelpDescription: "Choose OpenAI subscription, OpenAI API-key, or Claude API-key authentication for this instance.",
+		MenuDescription: "Choose model authentication",
+		Access:          "Paired account only, private chat only. Without an argument, shows usage. No attachments. Subscription starts device sign-in; use /stop to cancel. API-key modes require OPENAI_API_KEY or ANTHROPIC_API_KEY saved through /env.",
 	},
 	{
 		Name:            "start",

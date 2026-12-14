@@ -84,7 +84,7 @@ func TestLoginRequiresPrivateOwnerAndExactInvocation(t *testing.T) {
 	a.handle(context.Background(), textMessage(42, -100, "group", telegramLoginCommand))
 	a.handle(context.Background(), privateMessage(42, telegramLoginCommand+" extra"))
 	a.handle(context.Background(), privateMessage(42, telegramLoginCommand))
-	if agentCalls != 0 || len(sent) != 3 || sent[0] != "OpenAI login is available only in a private chat." || sent[1] != telegramLoginUsage || sent[2] != telegramLoginUsage || !strings.Contains(sent[2], "/login openaisubscription") || !strings.Contains(sent[2], "/login openaiapikey") {
+	if agentCalls != 0 || len(sent) != 3 || sent[0] != "Model login is available only in a private chat." || sent[1] != telegramLoginUsage || sent[2] != telegramLoginUsage || !strings.Contains(sent[2], "/login openaisubscription") || !strings.Contains(sent[2], "/login openaiapikey") {
 		t.Fatalf("agent calls=%d messages=%q", agentCalls, sent)
 	}
 }

@@ -2311,6 +2311,22 @@ func TestLoginSwitchesProtectedOpenAIMode(t *testing.T) {
 		t.Fatalf("API-key switch: status=%d sign-ins=%d", w.Code, calls)
 	}
 	checkMode(localenv.OpenAIAPIKeyMode)
+	if w := send(controltransport.LoginClaudePath, true); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("missing Claude key: %d", w.Code)
+	}
+	checkMode(localenv.OpenAIAPIKeyMode)
+	if _, err := store.UpsertIfUnchanged(localenv.Digest(store.Values()), map[string]string{localenv.AnthropicKeyName: "claude-fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	if w := send(controltransport.LoginClaudePath, true); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "key was not verified") || strings.Contains(w.Body.String(), "claude-fixture") || calls != 0 {
+		t.Fatalf("Claude switch: %d sign-ins=%d", w.Code, calls)
+	}
+	checkMode(localenv.ClaudeAPIKeyMode)
+	if w := send(controltransport.LoginAPIKeyPath, true); w.Code != http.StatusOK {
+		t.Fatalf("switch back: %d", w.Code)
+	}
+	checkMode(localenv.OpenAIAPIKeyMode)
+
 	signInErr = errors.New("fixture sign-in failure")
 	if w := send(controltransport.LoginPath, true); !strings.Contains(w.Body.String(), `"type":"failed"`) {
 		t.Fatal("failed subscription sign-in was not reported")

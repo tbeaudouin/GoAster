@@ -718,8 +718,9 @@ type Provider interface {
 // provider. Session persistence stores user and assistant messages separately
 // from the summary supplied as context.
 type ChatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	trustedInstruction bool
+	Role               string `json:"role"`
+	Content            string `json:"content"`
 }
 
 // IsClearCommand reports whether a message is a /clear command or an attempted
@@ -1195,7 +1196,7 @@ func (s *Session) replyWithAttachments(ctx context.Context, message string, atta
 	}
 
 	recoveryNotice := s.registry.takeRecoveryNotice()
-	modelNotice := ChatMessage{Role: "developer", Content: "Pending GoAster model configuration recovery notice: " + recoveryNotice}
+	modelNotice := ChatMessage{trustedInstruction: true, Role: "developer", Content: "Pending GoAster model configuration recovery notice: " + recoveryNotice}
 	budget, maxMessages := maxContextTokens-overhead, maxSessionMessages
 	if recoveryNotice != "" {
 		budget -= estimateMessageTokens(modelNotice)
