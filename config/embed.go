@@ -16,3 +16,8 @@ const GitHubLoginCommandName = "github-login"
 //
 //go:embed background-commands.json
 var BackgroundCommands []byte
+
+// ClaudeModels is the initial Claude-only runtime model configuration.
+//
+//go:embed claude-models.json
+var ClaudeModels []byte

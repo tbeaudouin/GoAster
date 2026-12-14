@@ -112,9 +112,15 @@ func (r *countingReader) Read(p []byte) (int, error) {
 func main() {
 	// Internal setup protocol: the secret arrives only over stdin from the
 	// pinned setup SSH connection, never in arguments or environment.
-	if len(os.Args) == 2 && os.Args[1] == "setup-openai-api-key" {
-		if err := provisionOpenAIAPIKey(os.Stdin); err != nil {
-			fmt.Fprintln(os.Stderr, "agent: could not save OpenAI API-key settings")
+	if len(os.Args) == 2 && (os.Args[1] == "setup-openai-api-key" || os.Args[1] == "setup-claude-api-key") {
+		provision := provisionOpenAIAPIKey
+		if os.Args[1] == "setup-claude-api-key" {
+			provision = func(input io.Reader) error {
+				return provisionProviderAPIKey(input, localenv.AnthropicKeyName, localenv.ClaudeAPIKeyMode)
+			}
+		}
+		if err := provision(os.Stdin); err != nil {
+			fmt.Fprintln(os.Stderr, "agent: could not save API-key settings")
 			os.Exit(1)
 		}
 		return
@@ -144,14 +150,18 @@ func main() {
 }
 
 func provisionOpenAIAPIKey(input io.Reader) error {
+	return provisionProviderAPIKey(input, localenv.OpenAIKeyName, localenv.OpenAIAPIKeyMode)
+}
+
+func provisionProviderAPIKey(input io.Reader, key, mode string) error {
 	const maxKeyBytes = 512
 	data, err := io.ReadAll(io.LimitReader(input, maxKeyBytes+1))
 	if err != nil || len(data) == 0 || len(data) > maxKeyBytes {
-		return errors.New("invalid OpenAI API-key input")
+		return errors.New("invalid provider API-key input")
 	}
 	for _, b := range data {
 		if b < 33 || b > 126 {
-			return errors.New("invalid OpenAI API-key input")
+			return errors.New("invalid provider API-key input")
 		}
 	}
 	store, err := localenv.NewStore()
@@ -162,8 +172,8 @@ func provisionOpenAIAPIKey(input io.Reader) error {
 		return err
 	}
 	_, err = store.UpsertIfUnchanged(localenv.Digest(store.Values()), map[string]string{
-		localenv.OpenAIModeName: localenv.OpenAIAPIKeyMode,
-		localenv.OpenAIKeyName:  string(data),
+		localenv.OpenAIModeName: mode,
+		key:                     string(data),
 	})
 	return err
 }
@@ -694,6 +704,9 @@ func handlerWithMemoryAndRegistryWithSecretAndRuntimeAndLogin(checkAuth func(con
 		handleAgentLogin(w, r, controlSecret, login)
 	})
 	mux.HandleFunc(controltransport.LoginAPIKeyPath, func(w http.ResponseWriter, r *http.Request) {
+		handleAgentLogin(w, r, controlSecret, login)
+	})
+	mux.HandleFunc(controltransport.LoginClaudePath, func(w http.ResponseWriter, r *http.Request) {
 		handleAgentLogin(w, r, controlSecret, login)
 	})
 	mux.HandleFunc("/internal/restart-guard", func(w http.ResponseWriter, r *http.Request) {

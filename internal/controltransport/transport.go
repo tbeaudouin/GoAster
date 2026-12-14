@@ -14,6 +14,8 @@ const (
 	SocketEnv                  = "GOASTER_AGENT_SOCKET"
 	Address                    = "127.0.0.1:8765"
 	LoginPath                  = "/login"
+	LoginClaudePath            = "/login/claudeapikey"
+	LoginModeClaude            = "claude-api-key"
 	LoginAPIKeyPath            = "/login/openaiapikey"
 	LoginModeSubscription      = "subscription"
 	LoginModeAPIKey            = "api-key"

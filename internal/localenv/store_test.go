@@ -306,7 +306,7 @@ func TestProviderCredentialsExcludedFromEnvironmentDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Save(map[string]string{OpenAIKeyName: "fixture", OpenAIModeName: OpenAIAPIKeyMode, "OTHER": "keep"}); err != nil {
+	if err := store.Save(map[string]string{OpenAIKeyName: "fixture", AnthropicKeyName: "claude-fixture", OpenAIModeName: ClaudeAPIKeyMode, "OTHER": "keep"}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := ReadSavedFile()
@@ -319,7 +319,7 @@ func TestProviderCredentialsExcludedFromEnvironmentDownload(t *testing.T) {
 	if err := store.Load(); err != nil {
 		t.Fatal(err)
 	}
-	if store.Values()[OpenAIKeyName] != "fixture" {
+	if store.Values()[OpenAIKeyName] != "fixture" || store.Values()[AnthropicKeyName] != "claude-fixture" {
 		t.Fatal("download changed saved settings")
 	}
 }

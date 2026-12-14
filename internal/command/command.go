@@ -155,11 +155,13 @@ func EnvironmentWithoutGitHubTokenOverrides() []string {
 // child-only overrides, excluding provider credentials from both sources.
 func EnvironmentWithOverrides(overrides map[string]string) []string {
 	blocked := map[string]bool{
-		"OPENAI_API_KEY":          true,
-		"GH_TOKEN":                true,
-		"GITHUB_TOKEN":            true,
-		"GH_ENTERPRISE_TOKEN":     true,
-		"GITHUB_ENTERPRISE_TOKEN": true,
+		"OPENAI_API_KEY":           true,
+		"ANTHROPIC_API_KEY":        true,
+		"GOASTER_OPENAI_AUTH_MODE": true,
+		"GH_TOKEN":                 true,
+		"GITHUB_TOKEN":             true,
+		"GH_ENTERPRISE_TOKEN":      true,
+		"GITHUB_ENTERPRISE_TOKEN":  true,
 	}
 	values := make(map[string]string, len(os.Environ())+len(overrides))
 	for _, entry := range os.Environ() {

@@ -20,6 +20,7 @@ const loginResponseLimit = 1 << 20
 
 const telegramLoginUsage = telegramLoginCommand + " " + telegramcommands.LoginSubscription + " — Start ChatGPT subscription sign-in.\n" +
 	telegramLoginCommand + " " + telegramcommands.LoginAPIKey + " — Switch to API-key mode if OPENAI_API_KEY is saved. If missing, add it through private /env, then retry.\n" +
+	telegramLoginCommand + " " + telegramcommands.LoginClaude + " — Switch to Claude API-key mode if ANTHROPIC_API_KEY is saved through private /env.\n" +
 	"Do not attach files to /login or paste keys into chat."
 
 type loginAgentOutcome uint8
@@ -107,6 +108,8 @@ func (a *adapter) loginAgent(ctx context.Context, chatID int64, mode string) (lo
 	path := controltransport.LoginPath
 	if mode == controltransport.LoginModeAPIKey {
 		path = controltransport.LoginAPIKeyPath
+	} else if mode == controltransport.LoginModeClaude {
+		path = controltransport.LoginClaudePath
 	}
 	request, err := http.NewRequestWithContext(requestContext, http.MethodPost, "http://127.0.0.1:8765"+path, nil)
 	if err != nil {
@@ -128,8 +131,12 @@ func (a *adapter) loginAgent(ctx context.Context, chatID int64, mode string) (lo
 	if response.StatusCode == http.StatusConflict {
 		return loginAgentBusy, nil
 	}
-	if mode == controltransport.LoginModeAPIKey && response.StatusCode == http.StatusUnprocessableEntity {
-		if err := a.send(requestContext, chatID, "OPENAI_API_KEY is not set. Add it through private /env, then retry /login openaiapikey. The authentication mode was not changed."); err != nil {
+	if (mode == controltransport.LoginModeAPIKey || mode == controltransport.LoginModeClaude) && response.StatusCode == http.StatusUnprocessableEntity {
+		message := "OPENAI_API_KEY is not set. Add it through private /env, then retry /login openaiapikey. The authentication mode was not changed."
+		if mode == controltransport.LoginModeClaude {
+			message = "ANTHROPIC_API_KEY is not set. Add it through private /env, then retry /login claudeapikey. The authentication mode was not changed."
+		}
+		if err := a.send(requestContext, chatID, message); err != nil {
 			return loginAgentUnknown, err
 		}
 		return loginAgentCompleted, nil
