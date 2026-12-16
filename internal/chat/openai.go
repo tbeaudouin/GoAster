@@ -2367,6 +2367,11 @@ func (p *CodexProvider) requestReply(ctx context.Context, credential Credential,
 						return "", status, localFailure{reason: "evidence_save", cause: err}
 					}
 				}
+				if call.Name == persistentStartTool && err == nil {
+					// The server-generated confirmation must reach the requester verbatim.
+					return result, status, nil
+				}
+
 				if call.Name == migrationToolName && err == nil {
 					if ctxErr := ctx.Err(); ctxErr != nil {
 						return "", status, ctxErr

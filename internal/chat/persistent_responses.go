@@ -1,0 +1,160 @@
+package chat
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"time"
+)
+
+const persistentReasoningModel = "gpt-6.3-astra"
+
+const persistentRunInstructions = "Do not create or change schedules, start another agent run, or work around approval gates through shell, scripts, or indirect interfaces. If the task requires one of those actions, report it for a foreground turn. Approval to start this run is not approval for other gated actions."
+
+var persistentResponseID = regexp.MustCompile(`^resp_[a-zA-Z0-9_-]{1,200}$`)
+
+type persistentResponse struct {
+	ID         string            `json:"id"`
+	Status     string            `json:"status"`
+	Output     []json.RawMessage `json:"output"`
+	Incomplete struct {
+		Reason string `json:"reason"`
+	} `json:"incomplete_details"`
+}
+
+func persistentEligibility(model string, credential Credential) error {
+	if model != persistentReasoningModel {
+		return fmt.Errorf("persistent reasoning requires %s; selected model is %s", persistentReasoningModel, model)
+	}
+	if !credential.apiKeyMode || credential.claudeMode {
+		return errors.New("persistent reasoning is not verified for the selected authentication path")
+	}
+	if credential.AccessToken == "" {
+		return errors.New("OpenAI API key is unavailable")
+	}
+	return nil
+}
+
+func persistentPayload(previous string, input []codexInputItem, tools []codexTool, instructions string) ([]byte, error) {
+	if previous != "" && !persistentResponseID.MatchString(previous) {
+		return nil, errors.New("invalid previous response ID")
+	}
+	if len(input) == 0 {
+		return nil, errors.New("persistent reasoning input is empty")
+	}
+	for _, item := range input {
+		if previous == "" && (item.Type != "message" || item.Role != "user" && item.Role != "developer") ||
+			previous != "" && (item.Type != "function_call_output" || item.Role != "" || item.CallID == "") {
+			return nil, errors.New("unsupported persistent reasoning input item")
+		}
+	}
+	definitions := []any{struct {
+		Type string `json:"type"`
+	}{Type: "clock"}}
+	for _, tool := range tools {
+		// The worker must also apply this predicate at dispatch.
+		if !persistentToolAllowed(tool.Name) {
+			continue
+		}
+		definitions = append(definitions, struct {
+			Type        string         `json:"type"`
+			Name        string         `json:"name"`
+			Description string         `json:"description"`
+			Parameters  map[string]any `json:"parameters"`
+			Strict      bool           `json:"strict"`
+		}{"function", tool.Name, tool.Description, tool.Parameters, false})
+	}
+	payload := struct {
+		Model        string           `json:"model"`
+		Background   bool             `json:"background"`
+		Store        bool             `json:"store"`
+		Previous     string           `json:"previous_response_id,omitempty"`
+		Input        []codexInputItem `json:"input"`
+		Instructions string           `json:"instructions"`
+		Tools        []any            `json:"tools"`
+		Reasoning    json.RawMessage  `json:"reasoning"`
+	}{persistentReasoningModel, true, true, previous, input, instructions + "\n\n" + persistentRunInstructions, definitions,
+		json.RawMessage(`{"experimental":{"persistent":{"deadline":"24h"}}}`)}
+	return json.Marshal(payload)
+}
+
+func persistentToolAllowed(name string) bool {
+	switch name {
+	case "cron", "cron_disable_self", migrationToolName, persistentStartTool:
+		return false
+	default:
+		return true
+	}
+}
+
+// requestPersistentResponse makes one bounded request. In particular a POST is
+// never retried: the provider may have accepted it even if no ID reached us.
+// A direct RoundTrip also prevents following redirects with an API key.
+func requestPersistentResponse(ctx context.Context, transport http.RoundTripper, credential Credential, model, pollID string, payload []byte) (persistentResponse, error) {
+	if err := persistentEligibility(model, credential); err != nil {
+		return persistentResponse{}, err
+	}
+	method, endpoint := http.MethodPost, openAIAPIURL
+	if pollID != "" {
+		if !persistentResponseID.MatchString(pollID) || len(payload) != 0 {
+			return persistentResponse{}, errors.New("invalid persistent response poll")
+		}
+		method, endpoint = http.MethodGet, endpoint+"/"+pollID
+	} else if len(payload) == 0 {
+		return persistentResponse{}, errors.New("persistent response payload is empty")
+	}
+	release, err := providerCalls.acquire(ctx)
+	if err != nil {
+		return persistentResponse{}, fmt.Errorf("acquire persistent response request slot: %w", err)
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return persistentResponse{}, fmt.Errorf("build persistent response request: %w", err)
+	}
+	// Do not make a submitted request replayable by the underlying transport.
+	request.GetBody = nil
+	request.Header.Set("Authorization", "Bearer "+credential.AccessToken)
+	request.Header.Set("Accept", "application/json")
+	if method == http.MethodPost {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	response, err := transport.RoundTrip(request)
+	if err != nil {
+		return persistentResponse{}, wrapProviderFailure("persistent transport", 0, err)
+	}
+	if response == nil || response.Body == nil {
+		return persistentResponse{}, wrapProviderFailure("persistent response", 0, errCodexResponseMissing)
+	}
+	defer response.Body.Close()
+	body, err := readLimited(response.Body)
+	requestID := response.Header.Get("x-request-id")
+	if err != nil {
+		return persistentResponse{}, wrapProviderFailure("persistent body", response.StatusCode, errors.Join(err, backendErrorWithRequestID("persistent reasoning", requestID)))
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return persistentResponse{}, wrapProviderFailure("persistent response", response.StatusCode, newBackendError("persistent reasoning", response.StatusCode, body, requestID))
+	}
+	var result persistentResponse
+	if err := json.Unmarshal(body, &result); err != nil {
+		return persistentResponse{}, wrapProviderFailure("persistent decode", response.StatusCode, errors.Join(err, backendErrorWithRequestID("persistent reasoning", requestID)))
+	}
+	if !persistentResponseID.MatchString(result.ID) || pollID != "" && result.ID != pollID {
+		return persistentResponse{}, wrapProviderFailure("persistent identity", response.StatusCode, backendErrorWithRequestID("invalid persistent response identity", requestID))
+	}
+	switch result.Status {
+	case "queued", "in_progress", "completed", "incomplete", "failed", "cancelled":
+		return result, nil
+	default:
+		return persistentResponse{}, wrapProviderFailure("persistent status", response.StatusCode, backendErrorWithRequestID("unrecognized persistent response status", requestID))
+	}
+}
