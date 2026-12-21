@@ -1767,11 +1767,23 @@ func (p *CodexProvider) modelReply(ctx context.Context, model string, history []
 	return reply, nil
 }
 
+type reasoningEffortKey struct{}
+
+// WithReasoningEffort carries an optional configured effort into an OpenAI request.
+func WithReasoningEffort(ctx context.Context, effort string) context.Context {
+	return context.WithValue(ctx, reasoningEffortKey{}, effort)
+}
+
+type codexReasoning struct {
+	Effort string `json:"effort"`
+}
+
 type codexRequest struct {
 	Model        string           `json:"model"`
 	Instructions string           `json:"instructions"`
 	Input        []codexInputItem `json:"input"`
 	Tools        []codexTool      `json:"tools"`
+	Reasoning    codexReasoning   `json:"reasoning,omitzero"`
 	Stream       bool             `json:"stream"`
 	Store        bool             `json:"store"`
 }
@@ -2586,11 +2598,13 @@ func (p *CodexProvider) requestCodex(ctx context.Context, credential Credential,
 				tools[i].Strict = &strict
 			}
 		}
+		effort, _ := ctx.Value(reasoningEffortKey{}).(string)
 		payload, encodeErr = json.Marshal(codexRequest{
 			Model:        model,
 			Instructions: instructions,
 			Input:        input,
 			Tools:        tools,
+			Reasoning:    codexReasoning{Effort: effort},
 			Stream:       true,
 			Store:        false,
 		})

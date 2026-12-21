@@ -26,6 +26,14 @@ For the longer version, read the [GoAster manifesto](https://goaster.fly.dev/man
 
 Start small, keep your bearings, and let your agent grow alongside the work that matters to your team. Bring a small task, a curious mind, and perhaps a helmet. ★
 
+### OpenAI reasoning effort
+
+In `~/.goaster/artefacts/config/openai-models.json`, add `"reasoning_effort": "high"`
+to the model entry you want to configure. GoAster sends it as `reasoning.effort`
+for that model in both OpenAI API-key and ChatGPT subscription modes. Supported
+values depend on the model and backend; GoAster accepts `none`, `minimal`, `low`,
+`medium`, `high`, and `xhigh`. Omit the field to keep the provider default.
+
 ### Claude API key
 
 For an existing paired instance, save `ANTHROPIC_API_KEY` through private `/env`, then send `/login claudeapikey` in the same private chat. Login checks for a saved key; the first model request verifies access and may incur Anthropic API usage charges. A Claude subscription does not provide API access. `/model` lists the active provider's configured models. Claude selections are stored separately and Sonnet is the default.

@@ -40,6 +40,10 @@ func TestReadRejectsUnsafeParentAndMode(t *testing.T) {
 	if err := os.WriteFile(path, []byte("secret"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	// Set the fixture mode explicitly so the test is independent of umask.
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := Read(path, 1024); err == nil {
 		t.Fatal("Read accepted a non-private file")
 	}

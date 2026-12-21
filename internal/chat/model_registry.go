@@ -37,8 +37,9 @@ var (
 
 // ConfiguredModel is an OpenAI model that can be selected by exact ID or alias.
 type ConfiguredModel struct {
-	ID    string `json:"id"`
-	Alias string `json:"alias"`
+	ID              string `json:"id"`
+	Alias           string `json:"alias"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 // ModelConfig is the complete OpenAI-only runtime configuration. Chat values
@@ -51,8 +52,9 @@ type ModelConfig struct {
 
 // ModelSelection is the resolved model used for one chat.
 type ModelSelection struct {
-	ID    string
-	Alias string
+	ID              string
+	Alias           string
+	ReasoningEffort string
 }
 
 // ModelState is the current selection and an optional one-time recovery notice.
@@ -169,29 +171,35 @@ func (r ModelRegistry) Current(chatID int64) (ModelState, error) {
 // ExactConfiguredID reads the runtime file without installing or recovering it.
 // It accepts exact configured IDs only and does not consult chat selections.
 func (r ModelRegistry) ExactConfiguredID(id string) (string, error) {
+	model, err := r.ExactConfiguredModel(id)
+	return model.ID, err
+}
+
+// ExactConfiguredModel reads an exact model entry without installing or recovering the config.
+func (r ModelRegistry) ExactConfiguredModel(id string) (ConfiguredModel, error) {
 	r, err := r.selectedRegistry()
 	if err != nil {
-		return "", err
+		return ConfiguredModel{}, err
 	}
 	if r.Path == "" || !validModelName(id) {
-		return "", errors.New("invalid model configuration path or exact ID")
+		return ConfiguredModel{}, errors.New("invalid model configuration path or exact ID")
 	}
 	modelRegistryMu.Lock()
 	defer modelRegistryMu.Unlock()
 	content, err := protectedfile.Read(r.Path, maxModelConfigBytes)
 	if err != nil {
-		return "", fmt.Errorf("read runtime model configuration: %w", err)
+		return ConfiguredModel{}, fmt.Errorf("read runtime model configuration: %w", err)
 	}
 	config, err := r.decode(content.Data)
 	if err != nil {
-		return "", fmt.Errorf("validate runtime model configuration: %w", err)
+		return ConfiguredModel{}, fmt.Errorf("validate runtime model configuration: %w", err)
 	}
 	for _, model := range config.Models {
 		if model.ID == id {
-			return model.ID, nil
+			return model, nil
 		}
 	}
-	return "", ErrModelNotConfigured
+	return ConfiguredModel{}, ErrModelNotConfigured
 }
 
 // Select resolves reference as an exact ID or alias, then atomically persists
@@ -421,6 +429,16 @@ func decodeProviderModelConfig(data []byte, provider string) (ModelConfig, error
 		if model.Alias != "" && !validModelName(model.Alias) {
 			return ModelConfig{}, fmt.Errorf("model %s has an invalid alias", model.ID)
 		}
+		if model.ReasoningEffort != "" {
+			if provider != "openai" {
+				return ModelConfig{}, fmt.Errorf("model %d: reasoning_effort is only supported for OpenAI", index+1)
+			}
+			switch model.ReasoningEffort {
+			case "none", "minimal", "low", "medium", "high", "xhigh":
+			default:
+				return ModelConfig{}, fmt.Errorf("model %d has an invalid reasoning_effort", index+1)
+			}
+		}
 		if seenIDs[model.ID] {
 			return ModelConfig{}, fmt.Errorf("model ID %s is duplicated", model.ID)
 		}
@@ -459,6 +477,10 @@ func validModelName(value string) bool {
 		len(value) <= 128 && !strings.ContainsAny(value, "\r\n\x00")
 }
 
+func (model ConfiguredModel) selection() ModelSelection {
+	return ModelSelection{ID: model.ID, Alias: model.Alias, ReasoningEffort: model.ReasoningEffort}
+}
+
 func selectionForChat(config ModelConfig, chatID int64) ModelSelection {
 	modelID := config.Models[0].ID
 	for _, model := range config.Models {
@@ -474,17 +496,17 @@ func selectionForChat(config ModelConfig, chatID int64) ModelSelection {
 	}
 	for _, model := range config.Models {
 		if model.ID == modelID {
-			return ModelSelection{ID: model.ID, Alias: model.Alias}
+			return model.selection()
 		}
 	}
-	return ModelSelection{ID: config.Models[0].ID, Alias: config.Models[0].Alias}
+	return config.Models[0].selection()
 }
 
 func resolveConfiguredModel(config ModelConfig, reference string) (ModelSelection, error) {
 	reference = strings.TrimSpace(reference)
 	for _, model := range config.Models {
 		if model.ID == reference || model.Alias != "" && model.Alias == reference {
-			return ModelSelection{ID: model.ID, Alias: model.Alias}, nil
+			return model.selection(), nil
 		}
 	}
 	return ModelSelection{}, fmt.Errorf("%w: %s", ErrModelNotConfigured, boundText(reference, maxModelErrorBytes))
@@ -631,6 +653,7 @@ func (s *Session) refreshModel() {
 		return
 	}
 	state, _ := s.registry.Current(s.chatID)
+	s.reasoningEffort = state.Selection.ReasoningEffort
 	if state.Selection.ID != "" {
 		s.active = state.Selection.ID
 	}

@@ -53,22 +53,26 @@ for name in expected:
             raise SystemExit(f"invalid starter file: {path}")
         path.read_text(encoding="utf-8")
 
-workflow = (root / "skills" / "hetzner-auto-backup" / "SKILL.md").read_text(encoding="utf-8")
-for phrase in (
+# Check the current workflow's guardrails without hardcoding provider policy
+# (pricing, frequency, retention, or action lookup URLs can change).
+backup_requirements = (
     "goaster-backup",
+    "If already enabled, report the setting and observed backups without changing anything",
+    "Obtain explicit approval for this target and these terms",
+    "Recheck that backups remain disabled",
     "POST /servers/{id}/actions/enable_backup",
-    "GET /servers/{id}/actions/{action_id}",
-    "explicitly approve",
-    "recurring backup charge",
-    "daily automatic",
-    "seven backup slots",
-    "application-consistent",
-    "Attached Volumes are not included",
-    "If backups are already enabled",
-    "stop and report",
-):
-    if phrase not in workflow:
-        raise SystemExit(f"hetzner-auto-backup workflow missing required guidance: {phrase!r}")
+    "Monitor the returned action with a bounded wait, then reread the server",
+    "Only the server disk is covered, not attached Volumes",
+    "Deleting the server also deletes its backups",
+    "stop and report the safe error details",
+    "Do not blindly repeat the request",
+)
+for label, base in (("source", root), ("installed", installed_root)):
+    workflow = (base / "skills" / "hetzner-auto-backup" / "SKILL.md").read_text(encoding="utf-8")
+    content = " ".join(workflow.split())
+    for phrase in backup_requirements:
+        if phrase not in content:
+            raise SystemExit(f"{label} hetzner-auto-backup workflow missing required guidance: {phrase!r}")
 
 # Validate the added post-migration source sync starter without executing
 # its workflow. Check its metadata, authentication boundary, and key guardrails
@@ -104,10 +108,10 @@ requirements = {
     "AUTH.md": (
         "paired private Telegram conversation", "never request a pasted provider token",
         "one private spending approval", "server_name", "server_type", "locations",
-        "immediate first create", "capacity-only retries every 30 minutes", "now versus waiting", "four-step",
+        "immediate first create", "unlimited retries every 30 minutes after any migration error", "now versus waiting", "four-step",
         "verify private delivery is available",
         "revalidated paired owner", "separate private messages", "id_ed25519",
-        "protected environment is the intended token storage", "do not automatically resend",
+        "protected environment is the intended token storage", "never resend or replay the handoff", "target_exists",
     ),
     "SKILL.md": (
         "Use this workflow only in the paired owner’s private Telegram conversation.",
@@ -126,16 +130,14 @@ requirements = {
         "Do not place private keys in the conversation or cron instructions.",
         "The model receives creation and delivery status, not the private key or secret-bearing link.",
         "Do not claim that setup or migration is complete merely because the server was created.",
-        'creation_state: "not_created"', 'code: "no_capacity"',
-        "create one ordinary recurring cron job, once, with a 30-minute interval.",
-        "Do not create another job for the same request.",
-        "Never create or schedule another cron job.",
-        "Do nothing. Send no notification and make no cron changes.",
-        "For every other error, uncertain creation outcome, or failed, partial or unknown delivery:",
-        "Disable this job.",
-        "Do not run overlapping attempts.",
-        "Do not automatically retry creation after an uncertain outcome.",
-        "Ask for one explicit confirmation before a fresh attempt.",
+        "Make exactly one migration tool call",
+        "The runtime schedules a durable retry every 30 minutes",
+        "same approved name, type and locations",
+        "Do not create a cron job",
+        "Success and an existing target need no retry job",
+        "Each retry checks the exact name before creation",
+        "Never adopt an existing server, recover keys, or replay a handoff",
+        "Local scheduler, ownership or storage failure requires review",
     ),
 }
 expected_migration_sections = (
