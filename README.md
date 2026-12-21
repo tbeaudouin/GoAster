@@ -34,6 +34,19 @@ for that model in both OpenAI API-key and ChatGPT subscription modes. Supported
 values depend on the model and backend; GoAster accepts `none`, `minimal`, `low`,
 `medium`, `high`, and `xhigh`. Omit the field to keep the provider default.
 
+To give an existing model a second selectable reasoning setting, leave its
+entry unchanged and add another entry to the same `models` array:
+
+```json
+{"id": "gpt-6.1-sol", "preset_id": "solh", "reasoning_effort": "high"}
+```
+
+`/m solh` selects the high-reasoning preset; `/m sol` still selects the original.
+Each `preset_id` must be unique and must not match a provider model ID or another
+entry's alias. GoAster saves the preset ID for the chat and sends only the `id`
+to OpenAI. Existing saved model IDs keep working. `goaster-agent test-model solh`
+tests the preset by its exact ID without changing a chat's selection.
+
 ### Claude API key
 
 For an existing paired instance, save `ANTHROPIC_API_KEY` through private `/env`, then send `/login claudeapikey` in the same private chat. Login checks for a saved key; the first model request verifies access and may incur Anthropic API usage charges. A Claude subscription does not provide API access. `/model` lists the active provider's configured models. Claude selections are stored separately and Sonnet is the default.

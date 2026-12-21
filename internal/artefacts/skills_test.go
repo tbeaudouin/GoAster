@@ -977,7 +977,7 @@ func TestModelAdministrationDiagnosticGuidance(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := strings.Join(strings.Fields(data), " ")
-	for _, phrase := range []string{"goaster-agent test-model EXACT_MODEL_ID", "complete previous runtime JSON", "Keep all chat selections unchanged", "only if requested", "supported by the exact model and OpenAI backend", "To restore the provider default, remove `reasoning_effort`", "candidate entry’s `reasoning_effort` if set", "separate local process", "does not prove a live Telegram turn", "No restart is needed"} {
+	for _, phrase := range []string{"goaster-agent test-model EXACT_MODEL_ID", "goaster-agent test-model EXACT_PRESET_ID", "leave it unchanged, and add an entry with the same provider `id`", "Never test a preset with the shared provider ID or an alias", "exact sentinel match", "complete previous runtime JSON", "Keep all chat selections unchanged", "only if requested", "supported by the exact model and OpenAI backend", "To restore the provider default, remove `reasoning_effort`", "candidate entry’s `reasoning_effort` if set", "separate local process", "does not prove a live Telegram turn", "No restart is needed"} {
 		if !strings.Contains(content, phrase) {
 			t.Errorf("model administration guidance missing %q", phrase)
 		}

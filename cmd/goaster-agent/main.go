@@ -211,7 +211,7 @@ func agentCredentialStore(homeDir func() (string, error)) (chat.CredentialStore,
 func run(ctx context.Context, args []string, output io.Writer, auth *chat.OpenAIAuthenticator, start func(chat.CredentialStore) error) error {
 	if len(args) > 0 && args[0] == "test-model" {
 		if len(args) != 2 {
-			return writeModelTestResult(output, "", modelTestError{"configuration", "", errors.New("usage: goaster-agent test-model EXACT_MODEL_ID")})
+			return writeModelTestResult(output, "", modelTestError{"configuration", "", errors.New("usage: goaster-agent test-model EXACT_MODEL_OR_PRESET_ID")})
 		}
 		if auth == nil {
 			return writeModelTestResult(output, "", modelTestError{"configuration", "", errors.New("agent authentication is unavailable")})
@@ -317,20 +317,19 @@ func testConfiguredModel(ctx context.Context, id string, output io.Writer, regis
 	if err != nil {
 		return writeModelTestResult(output, "", modelTestError{"configuration", "", err})
 	}
-	model := entry.ID
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	result, err := reply(chat.WithReasoningEffort(ctx, entry.ReasoningEffort), model)
+	result, err := reply(chat.WithReasoningEffort(ctx, entry.ReasoningEffort), entry.ID)
 	if err == nil {
 		err = ctx.Err()
 	}
 	if err != nil {
-		return writeModelTestResult(output, model, modelTestError{"provider", model, err})
+		return writeModelTestResult(output, id, modelTestError{"provider", id, err})
 	}
 	if result != modelTestSentinel {
-		return writeModelTestResult(output, model, modelTestError{"response_mismatch", model, errors.New("response did not match sentinel")})
+		return writeModelTestResult(output, id, modelTestError{"response_mismatch", id, errors.New("response did not match sentinel")})
 	}
-	return writeModelTestResult(output, model, nil)
+	return writeModelTestResult(output, id, nil)
 }
 
 type agentPromptSetup struct {
@@ -1447,6 +1446,9 @@ func modelCommandReply(registry chat.ModelRegistry, chatID int64, message string
 }
 
 func formatModelSelection(prefix string, selection chat.ModelSelection) string {
+	if selection.PresetID != "" {
+		return prefix + ": " + selection.PresetID + " (" + selection.ID + ")"
+	}
 	if selection.Alias == "" {
 		return prefix + ": " + selection.ID
 	}
