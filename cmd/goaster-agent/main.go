@@ -313,13 +313,14 @@ func writeModelTestResult(output io.Writer, model string, failure error) error {
 }
 
 func testConfiguredModel(ctx context.Context, id string, output io.Writer, registry chat.ModelRegistry, reply func(context.Context, string) (string, error)) error {
-	model, err := registry.ExactConfiguredID(id)
+	entry, err := registry.ExactConfiguredModel(id)
 	if err != nil {
 		return writeModelTestResult(output, "", modelTestError{"configuration", "", err})
 	}
+	model := entry.ID
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	result, err := reply(ctx, model)
+	result, err := reply(chat.WithReasoningEffort(ctx, entry.ReasoningEffort), model)
 	if err == nil {
 		err = ctx.Err()
 	}

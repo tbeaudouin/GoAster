@@ -171,6 +171,10 @@ func TestStoreRejectsSymlinkedLockWithoutChangingTarget(t *testing.T) {
 	if err := os.WriteFile(target, []byte("unrelated"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	// Set the fixture mode explicitly so the test is independent of umask.
+	if err := os.Chmod(target, 0644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(target, path+".lock"); err != nil {
 		t.Skipf("cannot create symbolic link: %v", err)
 	}

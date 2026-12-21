@@ -406,3 +406,34 @@ func TestModelRegistryDoesNotChangeExistingExplicitParentPermissions(t *testing.
 		t.Fatalf("existing parent permissions changed: %v, %v", after, err)
 	}
 }
+
+func TestModelRegistryPreservesPerModelReasoningEffort(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "openai-models.json")
+	registry := NewModelRegistryAt(path)
+	data := `{"provider":"openai","models":[{"id":"model-a","reasoning_effort":"high"},{"id":"model-b","alias":"b","reasoning_effort":"low"},{"id":"model-c"}]}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if model, err := registry.ExactConfiguredModel("model-a"); err != nil || model.ReasoningEffort != "high" {
+		t.Fatalf("exact model = %+v, %v", model, err)
+	}
+	if model, err := registry.Select(42, "b"); err != nil || model.ID != "model-b" || model.ReasoningEffort != "low" {
+		t.Fatalf("selected model = %+v, %v", model, err)
+	}
+	for chatID, want := range map[int64]string{42: "low", 99: "high"} {
+		if state, err := registry.Current(chatID); err != nil || state.Selection.ReasoningEffort != want {
+			t.Fatalf("chat %d = %+v, %v; want effort %q", chatID, state, err, want)
+		}
+	}
+	if model, err := registry.ExactConfiguredModel("model-c"); err != nil || model.ReasoningEffort != "" {
+		t.Fatalf("unset effort: %+v, %v", model, err)
+	}
+	for _, invalid := range []string{`"HIGH"`, `"unsupported"`, `42`} {
+		if _, err := ParseModelConfig([]byte(strings.Replace(data, `"high"`, invalid, 1))); err == nil {
+			t.Fatalf("accepted invalid reasoning_effort %s", invalid)
+		}
+	}
+	if _, err := decodeProviderModelConfig([]byte(strings.Replace(data, `"openai"`, `"claude"`, 1)), "claude"); err == nil {
+		t.Fatal("accepted OpenAI reasoning effort in Claude config")
+	}
+}
