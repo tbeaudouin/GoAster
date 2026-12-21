@@ -367,3 +367,21 @@ func TestModelDiagnosticShortWrite(t *testing.T) {
 		t.Fatalf("calls=%d error=%v", calls, err)
 	}
 }
+
+func TestModelDiagnosticRoutesPresetToProviderModel(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "openai-models.json")
+	data := `{"provider":"openai","models":[{"id":"model","alias":"sol"},{"id":"model","preset_id":"solh","reasoning_effort":"high"}]}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	err := testConfiguredModel(context.Background(), "solh", &out, chat.NewModelRegistryAt(path), func(_ context.Context, model string) (string, error) {
+		if model != "model" {
+			t.Errorf("provider model = %q, want model", model)
+		}
+		return modelTestSentinel, nil
+	})
+	if err != nil || !strings.Contains(out.String(), `"model":"solh"`) {
+		t.Fatalf("diagnostic = %s, %v", out.String(), err)
+	}
+}
