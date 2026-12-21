@@ -17,6 +17,7 @@ import (
 	appconfig "goaster/config"
 	"goaster/internal/artefacts"
 	"goaster/internal/diagnostics"
+	"goaster/internal/localenv"
 	"goaster/internal/protectedfile"
 )
 
@@ -36,8 +37,9 @@ var (
 
 // ConfiguredModel is an OpenAI model that can be selected by exact ID or alias.
 type ConfiguredModel struct {
-	ID    string `json:"id"`
-	Alias string `json:"alias"`
+	ID              string `json:"id"`
+	Alias           string `json:"alias"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 // ModelConfig is the complete OpenAI-only runtime configuration. Chat values
@@ -50,8 +52,9 @@ type ModelConfig struct {
 
 // ModelSelection is the resolved model used for one chat.
 type ModelSelection struct {
-	ID    string
-	Alias string
+	ID              string
+	Alias           string
+	ReasoningEffort string
 }
 
 // ModelState is the current selection and an optional one-time recovery notice.
@@ -65,7 +68,8 @@ type ModelState struct {
 // the embedded configuration without filesystem writes, which is useful for
 // callers that deliberately want a fixed test registry.
 type ModelRegistry struct {
-	Path string
+	Path           string
+	followProvider bool
 }
 
 type modelRecoveryState struct {
@@ -83,14 +87,15 @@ var (
 // ~/.goaster/artefacts/config/openai-models.json when path is empty.
 func NewModelRegistry(path string) (ModelRegistry, error) {
 	path = strings.TrimSpace(path)
-	if path == "" {
+	follow := path == ""
+	if follow {
 		root, err := artefacts.Root()
 		if err != nil {
 			return ModelRegistry{}, err
 		}
 		path = filepath.Join(root, "config", modelConfigFilename)
 	}
-	return ModelRegistry{Path: filepath.Clean(path)}, nil
+	return ModelRegistry{Path: filepath.Clean(path), followProvider: follow}, nil
 }
 
 // NewModelRegistryAt creates a registry at an explicit path for isolated
@@ -102,14 +107,59 @@ func NewModelRegistryAt(path string) ModelRegistry {
 	return ModelRegistry{Path: filepath.Clean(path)}
 }
 
+func (r ModelRegistry) selectedRegistry() (ModelRegistry, error) {
+	if !r.followProvider {
+		return r, nil
+	}
+	r.followProvider = false
+	store, err := localenv.NewStore()
+	if err != nil {
+		return r, err
+	}
+	if err := store.Load(); err != nil {
+		return r, err
+	}
+	if store.Values()[localenv.OpenAIModeName] == localenv.ClaudeAPIKeyMode {
+		r.Path = filepath.Join(filepath.Dir(r.Path), "claude-models.json")
+	}
+	return r, nil
+}
+
+func (r ModelRegistry) claude() bool { return filepath.Base(r.Path) == "claude-models.json" }
+
+func (r ModelRegistry) embedded() []byte {
+	if r.claude() {
+		return appconfig.ClaudeModels
+	}
+	return appconfig.OpenAIModels
+}
+
+func (r ModelRegistry) emergency() ModelConfig {
+	if r.claude() {
+		return ModelConfig{Provider: "claude", Models: []ConfiguredModel{{ID: "claude-sonnet-5-5", Alias: "sonnet"}}}
+	}
+	return emergencyConfig()
+}
+
+func (r ModelRegistry) decode(data []byte) (ModelConfig, error) {
+	if r.claude() {
+		return decodeProviderModelConfig(data, "claude")
+	}
+	return decodeModelConfig(data)
+}
+
 // Current returns the configured model for chatID. A broken file returns the
 // compiled-in emergency model and a bounded one-time recovery notice.
 func (r ModelRegistry) Current(chatID int64) (ModelState, error) {
+	r, err := r.selectedRegistry()
+	if err != nil {
+		return ModelState{}, err
+	}
 	modelRegistryMu.Lock()
 	defer modelRegistryMu.Unlock()
 	config, notice, recovered, err := r.loadLocked()
 	if err != nil {
-		return ModelState{Selection: emergencySelection(), RecoveryNotice: notice, Recovered: true}, err
+		return ModelState{Selection: selectionForChat(r.emergency(), chatID), RecoveryNotice: notice, Recovered: true}, err
 	}
 	return ModelState{
 		Selection:      selectionForChat(config, chatID),
@@ -121,30 +171,44 @@ func (r ModelRegistry) Current(chatID int64) (ModelState, error) {
 // ExactConfiguredID reads the runtime file without installing or recovering it.
 // It accepts exact configured IDs only and does not consult chat selections.
 func (r ModelRegistry) ExactConfiguredID(id string) (string, error) {
+	model, err := r.ExactConfiguredModel(id)
+	return model.ID, err
+}
+
+// ExactConfiguredModel reads an exact model entry without installing or recovering the config.
+func (r ModelRegistry) ExactConfiguredModel(id string) (ConfiguredModel, error) {
+	r, err := r.selectedRegistry()
+	if err != nil {
+		return ConfiguredModel{}, err
+	}
 	if r.Path == "" || !validModelName(id) {
-		return "", errors.New("invalid model configuration path or exact ID")
+		return ConfiguredModel{}, errors.New("invalid model configuration path or exact ID")
 	}
 	modelRegistryMu.Lock()
 	defer modelRegistryMu.Unlock()
 	content, err := protectedfile.Read(r.Path, maxModelConfigBytes)
 	if err != nil {
-		return "", fmt.Errorf("read runtime model configuration: %w", err)
+		return ConfiguredModel{}, fmt.Errorf("read runtime model configuration: %w", err)
 	}
-	config, err := decodeModelConfig(content.Data)
+	config, err := r.decode(content.Data)
 	if err != nil {
-		return "", fmt.Errorf("validate runtime model configuration: %w", err)
+		return ConfiguredModel{}, fmt.Errorf("validate runtime model configuration: %w", err)
 	}
 	for _, model := range config.Models {
 		if model.ID == id {
-			return model.ID, nil
+			return model, nil
 		}
 	}
-	return "", ErrModelNotConfigured
+	return ConfiguredModel{}, ErrModelNotConfigured
 }
 
 // Select resolves reference as an exact ID or alias, then atomically persists
 // the resolved exact ID for chatID. It never writes through a broken file.
 func (r ModelRegistry) Select(chatID int64, reference string) (ModelSelection, error) {
+	r, err := r.selectedRegistry()
+	if err != nil {
+		return ModelSelection{}, err
+	}
 	if r.Path == "" {
 		return ModelSelection{}, fmt.Errorf("model configuration path is empty")
 	}
@@ -198,9 +262,9 @@ func ModelCommandArgument(message string) (string, bool) {
 
 func (r ModelRegistry) loadLocked() (ModelConfig, string, bool, error) {
 	if r.Path == "" {
-		config, err := decodeModelConfig(appconfig.OpenAIModels)
+		config, err := r.decode(r.embedded())
 		if err != nil {
-			return emergencyConfig(), boundedRecoveryNotice(err, "embedded configuration"), true, err
+			return r.emergency(), boundedRecoveryNotice(err, "embedded configuration"), true, err
 		}
 		return config, "", false, nil
 	}
@@ -214,12 +278,12 @@ func (r ModelRegistry) loadLocked() (ModelConfig, string, bool, error) {
 	}
 	if recovery := modelRecovery[pathName]; recovery.broken {
 		if _, err := os.Lstat(pathName); errors.Is(err, os.ErrNotExist) {
-			return emergencyConfig(), "", true, nil
+			return r.emergency(), "", true, nil
 		}
 	}
 	info, err := os.Lstat(pathName)
 	if errors.Is(err, os.ErrNotExist) {
-		config, decodeErr := decodeModelConfig(appconfig.OpenAIModels)
+		config, decodeErr := r.decode(r.embedded())
 		if decodeErr != nil {
 			return r.recoverLocked(pathName, fmt.Errorf("embedded model configuration: %w", decodeErr))
 		}
@@ -227,7 +291,7 @@ func (r ModelRegistry) loadLocked() (ModelConfig, string, bool, error) {
 			// A failure after the atomic rename can still leave a usable file.
 			if info, statErr := os.Lstat(pathName); statErr == nil && info.Mode().IsRegular() && info.Size() <= maxModelConfigBytes {
 				if data, readErr := os.ReadFile(pathName); readErr == nil {
-					if installed, parseErr := decodeModelConfig(data); parseErr == nil {
+					if installed, parseErr := r.decode(data); parseErr == nil {
 						return installed, "", false, nil
 					}
 				}
@@ -252,7 +316,7 @@ func (r ModelRegistry) loadLocked() (ModelConfig, string, bool, error) {
 	if err != nil {
 		return r.recoverLocked(pathName, fmt.Errorf("read model configuration: %w", err))
 	}
-	config, err := decodeModelConfig(data)
+	config, err := r.decode(data)
 	if err != nil {
 		return r.recoverLocked(pathName, err)
 	}
@@ -274,7 +338,7 @@ func (r ModelRegistry) recoverLocked(pathName string, cause error) (ModelConfig,
 func (r ModelRegistry) recoverModelLocked(pathName string, cause error, quarantine bool) (ModelConfig, string, bool, error) {
 	recovery := modelRecovery[pathName]
 	if recovery.broken {
-		return emergencyConfig(), "", true, nil
+		return r.emergency(), "", true, nil
 	}
 	var quarantinedPath string
 	var quarantineErr error
@@ -287,11 +351,15 @@ func (r ModelRegistry) recoverModelLocked(pathName string, cause error, quaranti
 	if quarantineErr != nil {
 		detail += "; preserve failed: " + boundedModelError(quarantineErr)
 	}
-	notice := fmt.Sprintf("OpenAI model configuration recovery: %s. ", detail)
+	providerName := "OpenAI"
+	if r.claude() {
+		providerName = "Claude"
+	}
+	notice := fmt.Sprintf("%s model configuration recovery: %s. ", providerName, detail)
 	if quarantinedPath != "" {
 		notice += "The bad file was preserved as " + filepath.Base(quarantinedPath) + ". "
 	}
-	notice += "Using emergency model " + EmergencyModel + " until a valid configuration is available."
+	notice += "Using emergency model " + r.emergency().Models[0].ID + " until a valid configuration is available."
 	notice = boundText(notice, maxRecoveryNoticeBytes)
 	if recovery.notice == "" {
 		recovery.notice = notice
@@ -299,11 +367,15 @@ func (r ModelRegistry) recoverModelLocked(pathName string, cause error, quaranti
 	}
 	recovery.broken = true
 	modelRecovery[pathName] = recovery
-	return emergencyConfig(), notice, true, nil
+	return r.emergency(), notice, true, nil
 }
 
 // takeRecoveryNotice reserves the notice for exactly one normal model request.
 func (r ModelRegistry) takeRecoveryNotice() string {
+	r, err := r.selectedRegistry()
+	if err != nil {
+		return ""
+	}
 	if r.Path == "" {
 		return ""
 	}
@@ -324,6 +396,10 @@ func (r ModelRegistry) takeRecoveryNotice() string {
 }
 
 func decodeModelConfig(data []byte) (ModelConfig, error) {
+	return decodeProviderModelConfig(data, "openai")
+}
+
+func decodeProviderModelConfig(data []byte, provider string) (ModelConfig, error) {
 	if len(data) == 0 || len(data) > maxModelConfigBytes {
 		return ModelConfig{}, fmt.Errorf("model configuration size is invalid")
 	}
@@ -337,8 +413,8 @@ func decodeModelConfig(data []byte) (ModelConfig, error) {
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return ModelConfig{}, errors.New("model configuration contains trailing data")
 	}
-	if config.Provider != "openai" {
-		return ModelConfig{}, errors.New(`model configuration provider must be "openai"`)
+	if config.Provider != provider {
+		return ModelConfig{}, fmt.Errorf("model configuration provider must be %q", provider)
 	}
 	if len(config.Models) == 0 {
 		return ModelConfig{}, errors.New("model configuration has no models")
@@ -352,6 +428,16 @@ func decodeModelConfig(data []byte) (ModelConfig, error) {
 		}
 		if model.Alias != "" && !validModelName(model.Alias) {
 			return ModelConfig{}, fmt.Errorf("model %s has an invalid alias", model.ID)
+		}
+		if model.ReasoningEffort != "" {
+			if provider != "openai" {
+				return ModelConfig{}, fmt.Errorf("model %d: reasoning_effort is only supported for OpenAI", index+1)
+			}
+			switch model.ReasoningEffort {
+			case "none", "minimal", "low", "medium", "high", "xhigh":
+			default:
+				return ModelConfig{}, fmt.Errorf("model %d has an invalid reasoning_effort", index+1)
+			}
 		}
 		if seenIDs[model.ID] {
 			return ModelConfig{}, fmt.Errorf("model ID %s is duplicated", model.ID)
@@ -391,6 +477,10 @@ func validModelName(value string) bool {
 		len(value) <= 128 && !strings.ContainsAny(value, "\r\n\x00")
 }
 
+func (model ConfiguredModel) selection() ModelSelection {
+	return ModelSelection{ID: model.ID, Alias: model.Alias, ReasoningEffort: model.ReasoningEffort}
+}
+
 func selectionForChat(config ModelConfig, chatID int64) ModelSelection {
 	modelID := config.Models[0].ID
 	for _, model := range config.Models {
@@ -406,17 +496,17 @@ func selectionForChat(config ModelConfig, chatID int64) ModelSelection {
 	}
 	for _, model := range config.Models {
 		if model.ID == modelID {
-			return ModelSelection{ID: model.ID, Alias: model.Alias}
+			return model.selection()
 		}
 	}
-	return ModelSelection{ID: config.Models[0].ID, Alias: config.Models[0].Alias}
+	return config.Models[0].selection()
 }
 
 func resolveConfiguredModel(config ModelConfig, reference string) (ModelSelection, error) {
 	reference = strings.TrimSpace(reference)
 	for _, model := range config.Models {
 		if model.ID == reference || model.Alias != "" && model.Alias == reference {
-			return ModelSelection{ID: model.ID, Alias: model.Alias}, nil
+			return model.selection(), nil
 		}
 	}
 	return ModelSelection{}, fmt.Errorf("%w: %s", ErrModelNotConfigured, boundText(reference, maxModelErrorBytes))
@@ -563,6 +653,7 @@ func (s *Session) refreshModel() {
 		return
 	}
 	state, _ := s.registry.Current(s.chatID)
+	s.reasoningEffort = state.Selection.ReasoningEffort
 	if state.Selection.ID != "" {
 		s.active = state.Selection.ID
 	}
@@ -599,6 +690,10 @@ func (s *Session) PendingModelRecoveryNotice() string {
 
 // Resolve diagnostic model names only against the trusted configured registry.
 func configuredModelDiagnostic(registry ModelRegistry, model string) []diagnostics.Field {
+	registry, err := registry.selectedRegistry()
+	if err != nil {
+		return nil
+	}
 	modelRegistryMu.Lock()
 	defer modelRegistryMu.Unlock()
 	config, _, _, err := registry.loadLocked()

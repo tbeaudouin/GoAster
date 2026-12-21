@@ -769,7 +769,7 @@ func (a *adapter) handle(ctx context.Context, m *message) {
 	if isLoginCommand(text) {
 		signalStarted()
 		if m.Chat.Type != "private" {
-			a.send(ctx, m.Chat.ID, "OpenAI login is available only in a private chat.")
+			a.send(ctx, m.Chat.ID, "Model login is available only in a private chat.")
 			return
 		}
 		fields := strings.Fields(text)
@@ -780,6 +780,8 @@ func (a *adapter) handle(ctx context.Context, m *message) {
 		switch fields[1] {
 		case telegramcommands.LoginSubscription:
 			a.runLogin(ctx, *m, controltransport.LoginModeSubscription)
+		case telegramcommands.LoginClaude:
+			a.runLogin(ctx, *m, controltransport.LoginModeClaude)
 		case telegramcommands.LoginAPIKey:
 			a.runLogin(ctx, *m, controltransport.LoginModeAPIKey)
 		default:

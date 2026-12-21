@@ -1,0 +1,9 @@
+{
+  "provider": "claude",
+  "models": [
+    {"id": "claude-sonnet-5-5", "alias": "sonnet"},
+    {"id": "claude-haiku-5-5", "alias": "haiku"},
+    {"id": "claude-opus-5-5", "alias": "opus"}
+  ],
+  "chats": {}
+}

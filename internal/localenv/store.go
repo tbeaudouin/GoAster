@@ -17,6 +17,8 @@ import (
 )
 
 const (
+	AnthropicKeyName = "ANTHROPIC_API_KEY"
+	ClaudeAPIKeyMode = "claude-api-key"
 	OpenAIKeyName    = "OPENAI_API_KEY"
 	OpenAIModeName   = "GOASTER_OPENAI_AUTH_MODE"
 	OpenAIAPIKeyMode = "api-key"
@@ -84,13 +86,15 @@ func ReadSavedFile() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, hasKey := values[OpenAIKeyName]
-	_, hasMode := values[OpenAIModeName]
-	if !hasKey && !hasMode {
+	originalCount := len(values)
+	for name := range values {
+		if IsProviderSetting(name) {
+			delete(values, name)
+		}
+	}
+	if len(values) == originalCount {
 		return data, nil
 	}
-	delete(values, OpenAIKeyName)
-	delete(values, OpenAIModeName)
 	return encode(values), nil
 }
 
@@ -616,4 +620,8 @@ func clone(values map[string]string) map[string]string {
 		copy[key] = value
 	}
 	return copy
+}
+
+func IsProviderSetting(name string) bool {
+	return name == OpenAIKeyName || name == OpenAIModeName || name == AnthropicKeyName
 }

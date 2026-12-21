@@ -72,7 +72,7 @@ func TestMenuIncludesSupportedCommands(t *testing.T) {
 func TestReferenceContainsCanonicalCommandsAndAccessRequirements(t *testing.T) {
 	reference := Reference()
 	for _, want := range []string{
-		"## /login [openaisubscription|openaiapikey]",
+		"## /login [openaisubscription|openaiapikey|claudeapikey]",
 		"Access requirements: Paired account only, private chat only.",
 		"## /getenv",
 		"Primary command: `/getenv`",

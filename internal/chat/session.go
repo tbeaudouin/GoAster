@@ -536,7 +536,7 @@ func normalizeChatMessages(messages []ChatMessage) ([]ChatMessage, bool, error) 
 		if wasLimited {
 			trimmed = true
 		}
-		normalized = append(normalized, ChatMessage{Role: role, Content: limited})
+		normalized = append(normalized, ChatMessage{Role: role, Content: limited, trustedInstruction: message.trustedInstruction})
 	}
 	return normalized, trimmed, nil
 }

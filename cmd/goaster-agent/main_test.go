@@ -669,6 +669,9 @@ func attachmentPath(message string) string {
 }
 
 func TestAgentCreatesPrivateAttachmentForTurn(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	tempRoot := t.TempDir()
 	if runtime.GOOS == "windows" {
 		t.Setenv("TMP", tempRoot)
@@ -721,6 +724,9 @@ func TestAgentCreatesPrivateAttachmentForTurn(t *testing.T) {
 }
 
 func TestAgentRecognizesImageDocumentAndMakesItReadable(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	var data bytes.Buffer
 	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
 		t.Fatal(err)
@@ -778,6 +784,9 @@ func TestAgentRejectsUntrustedAttachmentMetadata(t *testing.T) {
 }
 
 func TestAgentAttachmentAndEnvelopeSizeLimits(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	h := handler(inspectingProvider(func(context.Context, string) (string, error) { return "ok", nil }), readyAuth)
 	data := bytes.Repeat([]byte("x"), int(attachment.MaxBytes)+1)
 	item := attachment.Incoming{Type: "document", Filename: "large.bin", Size: attachment.MaxBytes, Data: data[:attachment.MaxBytes]}
@@ -1069,6 +1078,9 @@ func TestRuntimeEnvironmentReportsReloadFailure(t *testing.T) {
 }
 
 func TestAgentCleansAttachmentAfterProviderError(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	for name, providerErr := range map[string]error{"error": errors.New("fake-secret"), "timeout": context.DeadlineExceeded} {
 		t.Run(name, func(t *testing.T) {
 			var pathName string
@@ -1092,6 +1104,9 @@ func TestAgentCleansAttachmentAfterProviderError(t *testing.T) {
 }
 
 func TestAgentKeepsAttachmentUntilCanceledTurnReturns(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	entered := make(chan string, 1)
 	canceled := make(chan struct{})
 	release := make(chan struct{})
@@ -1158,8 +1173,16 @@ func TestAgentKeepsAttachmentUntilCanceledTurnReturns(t *testing.T) {
 }
 
 func TestAgentSessionsSerializeSameChatAndRunDifferentChatsConcurrently(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Run("same chat is serialized", func(t *testing.T) {
 		provider := newBlockingHistoryProvider()
+		var requests sync.WaitGroup
+		t.Cleanup(func() {
+			close(provider.release)
+			requests.Wait()
+		})
 		started := make(chan struct{}, 2)
 		base := handler(provider, readyAuth)
 		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1168,7 +1191,7 @@ func TestAgentSessionsSerializeSameChatAndRunDifferentChatsConcurrently(t *testi
 		})
 
 		firstDone := make(chan *httptest.ResponseRecorder, 1)
-		go func() { firstDone <- postChat(t, h, 303, "first") }()
+		requests.Go(func() { firstDone <- postChat(t, h, 303, "first") })
 		select {
 		case <-started:
 		case <-time.After(time.Second):
@@ -1181,7 +1204,7 @@ func TestAgentSessionsSerializeSameChatAndRunDifferentChatsConcurrently(t *testi
 		}
 
 		secondDone := make(chan *httptest.ResponseRecorder, 1)
-		go func() { secondDone <- postChat(t, h, 303, "second") }()
+		requests.Go(func() { secondDone <- postChat(t, h, 303, "second") })
 		select {
 		case <-started:
 		case <-time.After(time.Second):
@@ -1213,10 +1236,15 @@ func TestAgentSessionsSerializeSameChatAndRunDifferentChatsConcurrently(t *testi
 
 	t.Run("different chats run concurrently", func(t *testing.T) {
 		provider := newBlockingHistoryProvider()
+		var requests sync.WaitGroup
+		t.Cleanup(func() {
+			close(provider.release)
+			requests.Wait()
+		})
 		h := handler(provider, readyAuth)
 		responses := make(chan *httptest.ResponseRecorder, 2)
-		go func() { responses <- postChat(t, h, 404, "one") }()
-		go func() { responses <- postChat(t, h, 505, "two") }()
+		requests.Go(func() { responses <- postChat(t, h, 404, "one") })
+		requests.Go(func() { responses <- postChat(t, h, 505, "two") })
 		for i := 0; i < 2; i++ {
 			select {
 			case <-provider.entered:
@@ -2311,6 +2339,22 @@ func TestLoginSwitchesProtectedOpenAIMode(t *testing.T) {
 		t.Fatalf("API-key switch: status=%d sign-ins=%d", w.Code, calls)
 	}
 	checkMode(localenv.OpenAIAPIKeyMode)
+	if w := send(controltransport.LoginClaudePath, true); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("missing Claude key: %d", w.Code)
+	}
+	checkMode(localenv.OpenAIAPIKeyMode)
+	if _, err := store.UpsertIfUnchanged(localenv.Digest(store.Values()), map[string]string{localenv.AnthropicKeyName: "claude-fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	if w := send(controltransport.LoginClaudePath, true); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "key was not verified") || strings.Contains(w.Body.String(), "claude-fixture") || calls != 0 {
+		t.Fatalf("Claude switch: %d sign-ins=%d", w.Code, calls)
+	}
+	checkMode(localenv.ClaudeAPIKeyMode)
+	if w := send(controltransport.LoginAPIKeyPath, true); w.Code != http.StatusOK {
+		t.Fatalf("switch back: %d", w.Code)
+	}
+	checkMode(localenv.OpenAIAPIKeyMode)
+
 	signInErr = errors.New("fixture sign-in failure")
 	if w := send(controltransport.LoginPath, true); !strings.Contains(w.Body.String(), `"type":"failed"`) {
 		t.Fatal("failed subscription sign-in was not reported")

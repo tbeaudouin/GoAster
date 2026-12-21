@@ -448,6 +448,9 @@ func TestCodexProviderEnsureAuthRefreshesTokensAndKeepsAccount(t *testing.T) {
 }
 
 func TestConcurrentAuthChecksShareOneRefresh(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	store := CredentialStore{Path: filepath.Join(t.TempDir(), "auth.json")}
 	if err := store.Save(Credential{AccessToken: "expired", RefreshToken: "old-refresh", ExpiresAt: time.Now().Add(-time.Hour)}); err != nil {
 		t.Fatal(err)
@@ -2260,5 +2263,82 @@ func TestAPIKeyResponsesRequestDoesNotFollowRedirect(t *testing.T) {
 	_, status, err := provider.requestCodex(context.Background(), Credential{AccessToken: "fixture", AccountID: "subscription-fixture", apiKeyMode: true}, DefaultModel, []codexInputItem{{Type: "message"}}, false)
 	if calls != 1 || status != http.StatusTemporaryRedirect || err == nil {
 		t.Fatalf("unexpected redirect result: calls=%d status=%d err=%v", calls, status, err)
+	}
+}
+
+func TestOpenAIReasoningEffortWireFormat(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		apiKey bool
+		claude bool
+		effort string
+		want   string
+	}{
+		{name: "subscription", effort: "high", want: `{"effort":"high"}`},
+		{name: "API key", apiKey: true, effort: "none", want: `{"effort":"none"}`},
+		{name: "subscription default"},
+		{name: "API key default", apiKey: true},
+		{name: "Claude unchanged", apiKey: true, claude: true, effort: "high"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			provider := NewCodexProvider(CredentialStore{})
+			calls := 0
+			provider.httpClient = &http.Client{Transport: errorLoggingRoundTripper(func(r *http.Request) (*http.Response, error) {
+				calls++
+				var request map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Fatal(err)
+				}
+				if got := string(request["reasoning"]); got != tt.want {
+					t.Errorf("reasoning = %q, want %q", got, tt.want)
+				}
+				return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+			})}
+			ctx := WithReasoningEffort(context.Background(), tt.effort)
+			input := []codexInputItem{{Type: "message", Role: "user", Content: []codexInputContent{{Type: "input_text", Text: "fixture"}}}}
+			_, status, _ := provider.requestCodex(ctx, Credential{AccessToken: "fixture", apiKeyMode: tt.apiKey, claudeMode: tt.claude}, "test-model", input, false)
+			if calls != 1 || status != http.StatusBadRequest {
+				t.Fatalf("expected one captured request; got %d calls, status %d", calls, status)
+			}
+		})
+	}
+}
+
+func TestSessionReloadsOpenAIReasoningEffort(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	store := CredentialStore{Path: filepath.Join(home, "fixture-auth.json")}
+	if err := store.Save(Credential{AccessToken: "fixture", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, "openai-models.json")
+	data := `{"provider":"openai","models":[{"id":"model-a","reasoning_effort":"high"},{"id":"model-b"}],"chats":{"42":"model-a"}}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	provider := NewCodexProvider(store)
+	var requests []codexRequest
+	provider.httpClient = &http.Client{Transport: errorLoggingRoundTripper(func(r *http.Request) (*http.Response, error) {
+		var request codexRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		requests = append(requests, request)
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader("data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\"}\n\n"))}, nil
+	})}
+	registry := NewModelRegistryAt(path)
+	session := NewSession(Config{Registry: registry, ChatID: 42}, provider)
+	if _, err := session.Reply(context.Background(), "first"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.Select(42, "model-b"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Reply(context.Background(), "second"); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 2 || requests[0].Model != "model-a" || requests[0].Reasoning.Effort != "high" || requests[1].Model != "model-b" || requests[1].Reasoning.Effort != "" {
+		t.Fatal("requests did not use the selected models and their configured efforts")
 	}
 }

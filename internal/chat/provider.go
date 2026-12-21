@@ -718,8 +718,9 @@ type Provider interface {
 // provider. Session persistence stores user and assistant messages separately
 // from the summary supplied as context.
 type ChatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	trustedInstruction bool
+	Role               string `json:"role"`
+	Content            string `json:"content"`
 }
 
 // IsClearCommand reports whether a message is a /clear command or an attempted
@@ -769,6 +770,7 @@ type Session struct {
 	registry                    ModelRegistry
 	chatID                      int64
 	active                      string
+	reasoningEffort             string
 	history                     []ChatMessage
 	summary                     string
 	migrationDiagnostics        []MigrationDiagnostic
@@ -1129,7 +1131,7 @@ func (s *Session) replyWithAttachments(ctx context.Context, message string, atta
 		_, canUseHistory := s.provider.(HistoryProvider)
 		var compact string
 		if canSummarize && canUseHistory {
-			compact, err = provider.SummarizeConversation(context.WithValue(ctx, providerFailureBoundaryKey{}, true), s.active, summary, cloneChatMessages(candidate[:keepFrom]))
+			compact, err = provider.SummarizeConversation(WithReasoningEffort(WithProviderFailureBoundary(ctx), s.reasoningEffort), s.active, summary, cloneChatMessages(candidate[:keepFrom]))
 		} else {
 			err = errors.New("provider cannot summarize conversation history")
 		}
@@ -1195,7 +1197,7 @@ func (s *Session) replyWithAttachments(ctx context.Context, message string, atta
 	}
 
 	recoveryNotice := s.registry.takeRecoveryNotice()
-	modelNotice := ChatMessage{Role: "developer", Content: "Pending GoAster model configuration recovery notice: " + recoveryNotice}
+	modelNotice := ChatMessage{trustedInstruction: true, Role: "developer", Content: "Pending GoAster model configuration recovery notice: " + recoveryNotice}
 	budget, maxMessages := maxContextTokens-overhead, maxSessionMessages
 	if recoveryNotice != "" {
 		budget -= estimateMessageTokens(modelNotice)
@@ -1489,7 +1491,7 @@ func (s *Session) reply(ctx context.Context, message string) (string, error) {
 }
 
 func (s *Session) replyWithHistory(ctx context.Context, message string, history []ChatMessage) (string, error) {
-	providerContext := context.WithValue(ctx, providerFailureBoundaryKey{}, true)
+	providerContext := WithReasoningEffort(WithProviderFailureBoundary(ctx), s.reasoningEffort)
 	reply, err := s.providerReply(providerContext, s.active, message, history)
 	if err == nil {
 		return reply, nil

@@ -51,6 +51,8 @@ func handleAgentLogin(w http.ResponseWriter, r *http.Request, controlSecret stri
 	mode := controltransport.LoginModeSubscription
 	if r.URL.Path == controltransport.LoginAPIKeyPath {
 		mode = controltransport.LoginModeAPIKey
+	} else if r.URL.Path == controltransport.LoginClaudePath {
+		mode = controltransport.LoginModeClaude
 	}
 	if mode == controltransport.LoginModeSubscription && login == nil {
 		http.Error(w, "login unavailable", http.StatusServiceUnavailable)
@@ -64,9 +66,9 @@ func handleAgentLogin(w http.ResponseWriter, r *http.Request, controlSecret stri
 
 	requestReference := newAgentRequestReference()
 	w.Header().Set(agentRequestReferenceHeader, requestReference)
-	if mode == controltransport.LoginModeAPIKey {
+	if mode == controltransport.LoginModeAPIKey || mode == controltransport.LoginModeClaude {
 		if err := setOpenAILoginMode(mode); err != nil {
-			if errors.Is(err, errOpenAIKeyMissing) {
+			if errors.Is(err, errOpenAIKeyMissing) || errors.Is(err, errClaudeKeyMissing) {
 				http.Error(w, "API key missing", http.StatusUnprocessableEntity)
 			} else {
 				diagnostics.Error("agent.login.settings", err, diagnostics.Field{Key: "request_reference", Value: requestReference})
@@ -75,7 +77,11 @@ func handleAgentLogin(w http.ResponseWriter, r *http.Request, controlSecret stri
 			return
 		}
 		w.Header().Set("Content-Type", "application/x-ndjson")
-		if err := writeAgentLoginEvent(w, controltransport.LoginCompleteEvent, "OpenAI API-key mode enabled for this instance. The key was not verified.", nil); err != nil {
+		provider := "OpenAI"
+		if mode == controltransport.LoginModeClaude {
+			provider = "Claude"
+		}
+		if err := writeAgentLoginEvent(w, controltransport.LoginCompleteEvent, provider+" API-key mode enabled for this instance. The key was not verified.", nil); err != nil {
 			diagnostics.Error("agent.login.result_delivery", err, diagnostics.Field{Key: "request_reference", Value: requestReference})
 		}
 		return
@@ -132,6 +138,8 @@ func handleAgentLogin(w http.ResponseWriter, r *http.Request, controlSecret stri
 
 var errOpenAIKeyMissing = errors.New("OpenAI API key not saved")
 
+var errClaudeKeyMissing = errors.New("Claude API key not saved")
+
 func setOpenAILoginMode(mode string) error {
 	store, err := localenv.NewStore()
 	if err != nil {
@@ -141,6 +149,9 @@ func setOpenAILoginMode(mode string) error {
 		return err
 	}
 	values := store.Values()
+	if mode == controltransport.LoginModeClaude && strings.TrimSpace(values[localenv.AnthropicKeyName]) == "" {
+		return errClaudeKeyMissing
+	}
 	if mode == controltransport.LoginModeAPIKey && strings.TrimSpace(values[localenv.OpenAIKeyName]) == "" {
 		return errOpenAIKeyMissing
 	}
