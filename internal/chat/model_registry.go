@@ -35,15 +35,16 @@ var (
 	ErrModelConfigBroken  = errors.New("model configuration is recovering")
 )
 
-// ConfiguredModel is an OpenAI model that can be selected by exact ID or alias.
+// ConfiguredModel is a provider model or a named preset for that model.
 type ConfiguredModel struct {
 	ID              string `json:"id"`
+	PresetID        string `json:"preset_id,omitempty"`
 	Alias           string `json:"alias"`
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
-// ModelConfig is the complete OpenAI-only runtime configuration. Chat values
-// are always resolved exact model IDs, never aliases.
+// ModelConfig is the complete runtime configuration. Chat values
+// are exact selection IDs (model or preset IDs), never aliases.
 type ModelConfig struct {
 	Provider string            `json:"provider"`
 	Models   []ConfiguredModel `json:"models"`
@@ -52,7 +53,8 @@ type ModelConfig struct {
 
 // ModelSelection is the resolved model used for one chat.
 type ModelSelection struct {
-	ID              string
+	ID              string // Provider model ID.
+	PresetID        string
 	Alias           string
 	ReasoningEffort string
 }
@@ -172,10 +174,13 @@ func (r ModelRegistry) Current(chatID int64) (ModelState, error) {
 // It accepts exact configured IDs only and does not consult chat selections.
 func (r ModelRegistry) ExactConfiguredID(id string) (string, error) {
 	model, err := r.ExactConfiguredModel(id)
-	return model.ID, err
+	if err != nil {
+		return "", err
+	}
+	return model.selectionID(), nil
 }
 
-// ExactConfiguredModel reads an exact model entry without installing or recovering the config.
+// ExactConfiguredModel reads an entry by exact selection ID without installing or recovering the config.
 func (r ModelRegistry) ExactConfiguredModel(id string) (ConfiguredModel, error) {
 	r, err := r.selectedRegistry()
 	if err != nil {
@@ -195,15 +200,15 @@ func (r ModelRegistry) ExactConfiguredModel(id string) (ConfiguredModel, error) 
 		return ConfiguredModel{}, fmt.Errorf("validate runtime model configuration: %w", err)
 	}
 	for _, model := range config.Models {
-		if model.ID == id {
+		if model.selectionID() == id {
 			return model, nil
 		}
 	}
 	return ConfiguredModel{}, ErrModelNotConfigured
 }
 
-// Select resolves reference as an exact ID or alias, then atomically persists
-// the resolved exact ID for chatID. It never writes through a broken file.
+// Select resolves reference as an exact selection ID or alias, then atomically
+// persists the resolved selection ID for chatID. It never writes through a broken file.
 func (r ModelRegistry) Select(chatID int64, reference string) (ModelSelection, error) {
 	r, err := r.selectedRegistry()
 	if err != nil {
@@ -224,18 +229,18 @@ func (r ModelRegistry) Select(chatID int64, reference string) (ModelSelection, e
 	if recovered {
 		return emergencySelection(), fmt.Errorf("%w: using %s", ErrModelConfigBroken, EmergencyModel)
 	}
-	selection, err := resolveConfiguredModel(config, reference)
+	model, err := resolveConfiguredModel(config, reference)
 	if err != nil {
 		return ModelSelection{}, err
 	}
 	if config.Chats == nil {
 		config.Chats = make(map[string]string)
 	}
-	config.Chats[strconv.FormatInt(chatID, 10)] = selection.ID
+	config.Chats[strconv.FormatInt(chatID, 10)] = model.selectionID()
 	if err := writeModelConfigLocked(r.Path, config); err != nil {
 		return ModelSelection{}, fmt.Errorf("save model selection: %w", err)
 	}
-	return selection, nil
+	return model.selection(), nil
 }
 
 // ParseModelConfig validates the strict OpenAI-only JSON format.
@@ -419,12 +424,17 @@ func decodeProviderModelConfig(data []byte, provider string) (ModelConfig, error
 	if len(config.Models) == 0 {
 		return ModelConfig{}, errors.New("model configuration has no models")
 	}
+	providerIDs := make(map[string]bool, len(config.Models))
 	seenIDs := make(map[string]bool, len(config.Models))
 	seenAliases := make(map[string]bool, len(config.Models))
 	for index := range config.Models {
 		model := config.Models[index]
 		if !validModelName(model.ID) {
 			return ModelConfig{}, fmt.Errorf("model %d has an invalid exact ID", index+1)
+		}
+		providerIDs[model.ID] = true
+		if model.PresetID != "" && (provider != "openai" || !validModelName(model.PresetID)) {
+			return ModelConfig{}, fmt.Errorf("model %d has an invalid or unsupported preset_id", index+1)
 		}
 		if model.Alias != "" && !validModelName(model.Alias) {
 			return ModelConfig{}, fmt.Errorf("model %s has an invalid alias", model.ID)
@@ -439,10 +449,11 @@ func decodeProviderModelConfig(data []byte, provider string) (ModelConfig, error
 				return ModelConfig{}, fmt.Errorf("model %d has an invalid reasoning_effort", index+1)
 			}
 		}
-		if seenIDs[model.ID] {
-			return ModelConfig{}, fmt.Errorf("model ID %s is duplicated", model.ID)
+		id := model.selectionID()
+		if seenIDs[id] {
+			return ModelConfig{}, fmt.Errorf("model selection ID %s is duplicated", id)
 		}
-		seenIDs[model.ID] = true
+		seenIDs[id] = true
 		if model.Alias != "" {
 			if seenAliases[model.Alias] {
 				return ModelConfig{}, fmt.Errorf("model alias %s is duplicated", model.Alias)
@@ -451,8 +462,11 @@ func decodeProviderModelConfig(data []byte, provider string) (ModelConfig, error
 		}
 	}
 	for _, model := range config.Models {
-		if model.Alias != "" && model.Alias != model.ID && seenIDs[model.Alias] {
-			return ModelConfig{}, fmt.Errorf("model alias %s conflicts with an exact model ID", model.Alias)
+		if model.PresetID != "" && providerIDs[model.PresetID] {
+			return ModelConfig{}, fmt.Errorf("preset ID %s conflicts with a provider model ID", model.PresetID)
+		}
+		if model.Alias != "" && model.Alias != model.selectionID() && (seenIDs[model.Alias] || providerIDs[model.Alias]) {
+			return ModelConfig{}, fmt.Errorf("model alias %s conflicts with a model or preset ID", model.Alias)
 		}
 	}
 	if config.Chats == nil {
@@ -466,7 +480,7 @@ func decodeProviderModelConfig(data []byte, provider string) (ModelConfig, error
 			return ModelConfig{}, errors.New("model configuration has an invalid chat ID")
 		}
 		if !seenIDs[modelID] {
-			return ModelConfig{}, fmt.Errorf("chat %s selects an unknown exact model ID", chatID)
+			return ModelConfig{}, fmt.Errorf("chat %s selects an unknown exact model or preset ID", chatID)
 		}
 	}
 	return config, nil
@@ -477,14 +491,21 @@ func validModelName(value string) bool {
 		len(value) <= 128 && !strings.ContainsAny(value, "\r\n\x00")
 }
 
+func (model ConfiguredModel) selectionID() string {
+	if model.PresetID != "" {
+		return model.PresetID
+	}
+	return model.ID
+}
+
 func (model ConfiguredModel) selection() ModelSelection {
-	return ModelSelection{ID: model.ID, Alias: model.Alias, ReasoningEffort: model.ReasoningEffort}
+	return ModelSelection{ID: model.ID, PresetID: model.PresetID, Alias: model.Alias, ReasoningEffort: model.ReasoningEffort}
 }
 
 func selectionForChat(config ModelConfig, chatID int64) ModelSelection {
-	modelID := config.Models[0].ID
+	modelID := config.Models[0].selectionID()
 	for _, model := range config.Models {
-		if model.ID == DefaultModel {
+		if model.selectionID() == DefaultModel {
 			modelID = DefaultModel
 			break
 		}
@@ -495,21 +516,21 @@ func selectionForChat(config ModelConfig, chatID int64) ModelSelection {
 		}
 	}
 	for _, model := range config.Models {
-		if model.ID == modelID {
+		if model.selectionID() == modelID {
 			return model.selection()
 		}
 	}
 	return config.Models[0].selection()
 }
 
-func resolveConfiguredModel(config ModelConfig, reference string) (ModelSelection, error) {
+func resolveConfiguredModel(config ModelConfig, reference string) (ConfiguredModel, error) {
 	reference = strings.TrimSpace(reference)
 	for _, model := range config.Models {
-		if model.ID == reference || model.Alias != "" && model.Alias == reference {
-			return model.selection(), nil
+		if model.selectionID() == reference || model.Alias != "" && model.Alias == reference {
+			return model, nil
 		}
 	}
-	return ModelSelection{}, fmt.Errorf("%w: %s", ErrModelNotConfigured, boundText(reference, maxModelErrorBytes))
+	return ConfiguredModel{}, fmt.Errorf("%w: %s", ErrModelNotConfigured, boundText(reference, maxModelErrorBytes))
 }
 
 func emergencyConfig() ModelConfig {

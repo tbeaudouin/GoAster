@@ -2313,7 +2313,7 @@ func TestSessionReloadsOpenAIReasoningEffort(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(home, "openai-models.json")
-	data := `{"provider":"openai","models":[{"id":"model-a","reasoning_effort":"high"},{"id":"model-b"}],"chats":{"42":"model-a"}}`
+	data := `{"provider":"openai","models":[{"id":"model-a","alias":"a"},{"id":"model-a","preset_id":"a-high","reasoning_effort":"high"}],"chats":{"42":"model-a"}}`
 	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -2332,13 +2332,24 @@ func TestSessionReloadsOpenAIReasoningEffort(t *testing.T) {
 	if _, err := session.Reply(context.Background(), "first"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := registry.Select(42, "model-b"); err != nil {
+	if _, err := registry.Select(42, "a-high"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := session.Reply(context.Background(), "second"); err != nil {
 		t.Fatal(err)
 	}
-	if len(requests) != 2 || requests[0].Model != "model-a" || requests[0].Reasoning.Effort != "high" || requests[1].Model != "model-b" || requests[1].Reasoning.Effort != "" {
-		t.Fatal("requests did not use the selected models and their configured efforts")
+	if _, err := registry.Select(42, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Reply(context.Background(), "third"); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 3 {
+		t.Fatalf("got %d requests, want 3", len(requests))
+	}
+	for i, want := range []string{"", "high", ""} {
+		if requests[i].Model != "model-a" || requests[i].Reasoning.Effort != want {
+			t.Errorf("request %d: model %q, effort %q; want model-a, %q", i, requests[i].Model, requests[i].Reasoning.Effort, want)
+		}
 	}
 }

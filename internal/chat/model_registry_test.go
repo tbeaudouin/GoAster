@@ -437,3 +437,59 @@ func TestModelRegistryPreservesPerModelReasoningEffort(t *testing.T) {
 		t.Fatal("accepted OpenAI reasoning effort in Claude config")
 	}
 }
+
+func TestNamedModelPresetPersistsWithoutChangingOriginalSelection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "openai-models.json")
+	data := `{"provider":"openai","models":[{"id":"model","alias":"sol","reasoning_effort":"low"},{"id":"model","preset_id":"sol-high","alias":"solh","reasoning_effort":"high"}],"chats":{"42":"model"}}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	registry := NewModelRegistryAt(path)
+	if id, err := registry.ExactConfiguredID("sol-high"); err != nil || id != "sol-high" {
+		t.Fatalf("exact preset ID = %q, %v", id, err)
+	}
+	if _, err := registry.ExactConfiguredModel("solh"); err == nil {
+		t.Fatal("exact lookup accepted an alias")
+	}
+	if entry, err := registry.ExactConfiguredModel("sol-high"); err != nil || entry.ID != "model" || entry.ReasoningEffort != "high" {
+		t.Fatalf("exact preset = %+v, %v", entry, err)
+	}
+	if _, err := registry.Select(99, "solh"); err != nil {
+		t.Fatal(err)
+	}
+	written, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := ParseModelConfig(written)
+	if err != nil || config.Chats["42"] != "model" || config.Chats["99"] != "sol-high" {
+		t.Fatalf("persisted chats = %+v, %v", config.Chats, err)
+	}
+	for chatID, want := range map[int64]ModelSelection{
+		42: {ID: "model", Alias: "sol", ReasoningEffort: "low"},
+		99: {ID: "model", PresetID: "sol-high", Alias: "solh", ReasoningEffort: "high"},
+	} {
+		if state, err := NewModelRegistryAt(path).Current(chatID); err != nil || state.Selection != want {
+			t.Errorf("chat %d = %+v, %v; want %+v", chatID, state.Selection, err, want)
+		}
+	}
+}
+
+func TestModelPresetValidation(t *testing.T) {
+	for name, data := range map[string]string{
+		"duplicate preset":  `{"provider":"openai","models":[{"id":"model","preset_id":"p"},{"id":"other","preset_id":"p"}]}`,
+		"model ID conflict": `{"provider":"openai","models":[{"id":"model","preset_id":"p"},{"id":"p"}]}`,
+		"alias conflict":    `{"provider":"openai","models":[{"id":"model","alias":"p"},{"id":"model","preset_id":"p"}]}`,
+		"invalid preset ID": `{"provider":"openai","models":[{"id":"model","preset_id":" p"}]}`,
+		"saved alias":       `{"provider":"openai","models":[{"id":"model","preset_id":"p","alias":"alternate"}],"chats":{"42":"alternate"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ParseModelConfig([]byte(data)); err == nil {
+				t.Fatal("accepted invalid configuration")
+			}
+		})
+	}
+	if _, err := decodeProviderModelConfig([]byte(`{"provider":"claude","models":[{"id":"model","preset_id":"p"}]}`), "claude"); err == nil {
+		t.Fatal("accepted an OpenAI preset in Claude config")
+	}
+}
