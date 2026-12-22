@@ -1,5 +1,6 @@
 # Repository conventions
 
+- An agent must obtain explicit user confirmation before making any change to the repository README.
 - Avoid pointers at all cost.
 - If introducing a pointer is unavoidable, obtain explicit user confirmation before introducing it.
 
