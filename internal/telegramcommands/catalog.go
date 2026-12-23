@@ -19,6 +19,7 @@ const (
 	PairCommand              = "/pair"
 	ClearCommand             = "/clear"
 	ModelCommand             = "/m"
+	BackgroundCommand        = "/background"
 	EnvironmentCommand       = "/env"
 	GetEnvironmentCommand    = "/getenv"
 	CommandReferenceToolName = "telegram_command_reference"
@@ -95,6 +96,12 @@ var catalog = []Command{
 		HelpDescription: "Show or select this chat's model.",
 		MenuDescription: "Show or select this chat's model",
 		Access:          "Paired account only, in a private chat, group, or supergroup. Use /m to view the current model or /m MODEL_OR_ALIAS to select one; attachments are not accepted.",
+	},
+	{
+		Name: "background", Usage: "/background confirm|decline|status ID",
+		HelpDescription: "Confirm, decline, or check a persistent reasoning run.",
+		MenuDescription: "Manage persistent reasoning runs",
+		Access:          "Paired account only, in the original chat and Telegram topic. No attachments.",
 	},
 	{
 		Name:            "env",

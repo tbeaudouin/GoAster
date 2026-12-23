@@ -1072,6 +1072,25 @@ func (a *adapter) handle(ctx context.Context, m *message) {
 		a.send(ctx, m.Chat.ID, reply)
 		return
 	}
+	if chat.IsPersistentCommand(text) {
+		if hasAttachment || a.token != "" && strings.Contains(text, a.token) {
+			a.send(ctx, m.Chat.ID, "Background commands do not accept attachments or bot tokens.")
+			return
+		}
+		commandContext := context.WithValue(ctx, agentChatTypeKey{}, m.Chat.Type)
+		reply, err := askAgentWithUser(commandContext, text, m.Chat.ID, m.From.ID, nil, nil, a.agent, a.controlSecret)
+		if err == nil && ctx.Err() == nil {
+			for _, chunk := range splitTelegramMarkdown(reply, 2000) {
+				if err := a.send(ctx, m.Chat.ID, chunk); err != nil {
+					break
+				}
+			}
+		} else if ctx.Err() == nil {
+			a.send(ctx, m.Chat.ID, "Could not check the background request. Check its status before trying again.")
+		}
+		return
+	}
+
 	if strings.HasPrefix(text, "/") {
 		return
 	}
@@ -1177,7 +1196,7 @@ func (a *adapter) handle(ctx context.Context, m *message) {
 	if replyMessage.hasAttachment() {
 		agentCtx = context.WithValue(agentCtx, telegramReplyIDKey{}, replyMessage.MessageID)
 	}
-	reply, err := a.askAgent(agentCtx, text, m.Chat.ID, attachments, showToolCall)
+	reply, err := askAgentWithUser(agentCtx, text, m.Chat.ID, m.From.ID, attachments, showToolCall, a.agent, a.controlSecret)
 	if err != nil {
 		if ctx.Err() != nil {
 			return

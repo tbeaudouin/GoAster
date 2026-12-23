@@ -544,7 +544,13 @@ func serve(store chat.CredentialStore) (serveErr error) {
 			serveErr = errors.Join(serveErr, err)
 		}
 	}()
-	server := http.Server{Handler: handlerWithMemoryAndRegistryWithSecretAndRuntimeAndLogin(provider.CheckAuth, setup.registry, controlSecret, provider.LoginInstructions, sessionFor, deliveryQueue, backgroundManager.List), ReadHeaderTimeout: 10 * time.Second}
+	persistentCommand, stopPersistent, err := chat.RegisterPersistentRuns(ctx, provider, setup.registry, telegram.MigrationRecipient)
+	if err != nil {
+		return fmt.Errorf("initialize persistent reasoning: %w", err)
+	}
+	defer stopPersistent()
+
+	server := http.Server{Handler: runtimeHandler(provider.CheckAuth, setup.registry, controlSecret, provider.LoginInstructions, sessionFor, deliveryQueue, persistentCommand, backgroundManager.List), ReadHeaderTimeout: 10 * time.Second}
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
@@ -595,6 +601,10 @@ func handlerWithMemoryAndRegistryWithSecretAndRuntime(checkAuth func(context.Con
 }
 
 func handlerWithMemoryAndRegistryWithSecretAndRuntimeAndLogin(checkAuth func(context.Context) error, registry chat.ModelRegistry, controlSecret string, login func(context.Context, func(string, string) error) error, sessionFor func(int64, int64) agentSession, deliveryQueue cronDeliveryQueue, listBackground ...func(context.Context) ([]command.BackgroundSession, error)) http.Handler {
+	return runtimeHandler(checkAuth, registry, controlSecret, login, sessionFor, deliveryQueue, nil, listBackground...)
+}
+
+func runtimeHandler(checkAuth func(context.Context) error, registry chat.ModelRegistry, controlSecret string, login func(context.Context, func(string, string) error) error, sessionFor func(int64, int64) agentSession, deliveryQueue cronDeliveryQueue, persistentCommand func(context.Context, string) string, listBackground ...func(context.Context) ([]command.BackgroundSession, error)) http.Handler {
 	if sessionFor == nil {
 		sessionFor = func(int64, int64) agentSession { return nil }
 	}
@@ -1146,6 +1156,24 @@ func handlerWithMemoryAndRegistryWithSecretAndRuntimeAndLogin(checkAuth func(con
 			}{"final", modelCommandReply(registry, request.ChatID, request.Message)})
 			return
 		}
+		if chat.IsPersistentCommand(request.Message) {
+			reply := "Persistent background reasoning is unavailable."
+			if len(request.Attachments) != 0 {
+				reply = "Background commands do not accept attachments."
+			} else if persistentCommand != nil {
+				commandContext := chat.WithConversationType(streamContext, request.ChatType)
+				commandContext = chat.WithConversationID(commandContext, request.ChatID)
+				commandContext = chat.WithConversationThreadID(commandContext, request.ThreadID)
+				commandContext = chat.WithPersistentRequester(commandContext, request.UserID)
+				reply = persistentCommand(commandContext, request.Message)
+			}
+			emit("final", "persistent_command", struct {
+				Type  string `json:"type"`
+				Reply string `json:"reply"`
+			}{"final", reply})
+			return
+		}
+
 		observer := func(name, arguments string) {
 			if name == "send_file" {
 				arguments = ""
@@ -1180,6 +1208,7 @@ func handlerWithMemoryAndRegistryWithSecretAndRuntimeAndLogin(checkAuth func(con
 		}
 		requestContext = chat.WithConversationID(requestContext, request.ChatID)
 		requestContext = chat.WithConversationThreadID(requestContext, request.ThreadID)
+		requestContext = chat.WithPersistentRequester(requestContext, request.UserID)
 		requestContext = chat.WithToolCallObserver(requestContext, observer)
 		requestContext = chat.WithRuntimeFailureOperation(requestContext, "agent.chat")
 		requestContext = chat.WithRequestReference(requestContext, requestReference)
