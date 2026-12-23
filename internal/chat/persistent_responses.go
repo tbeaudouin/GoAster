@@ -95,17 +95,28 @@ func persistentToolAllowed(name string) bool {
 // never retried: the provider may have accepted it even if no ID reached us.
 // A direct RoundTrip also prevents following redirects with an API key.
 func requestPersistentResponse(ctx context.Context, transport http.RoundTripper, credential Credential, pollID string, payload []byte) (persistentResponse, error) {
-	if err := validatePersistentCredential(credential); err != nil {
-		return persistentResponse{}, err
-	}
-	method, endpoint := http.MethodPost, openAIAPIURL
 	if pollID != "" {
 		if !persistentResponseID.MatchString(pollID) || len(payload) != 0 {
 			return persistentResponse{}, errors.New("invalid persistent response poll")
 		}
-		method, endpoint = http.MethodGet, endpoint+"/"+pollID
-	} else if len(payload) == 0 {
+		return doPersistentResponseRequest(ctx, transport, credential, http.MethodGet, "/"+pollID, pollID, nil)
+	}
+	if len(payload) == 0 {
 		return persistentResponse{}, errors.New("persistent response payload is empty")
+	}
+	return doPersistentResponseRequest(ctx, transport, credential, http.MethodPost, "", "", payload)
+}
+
+func cancelPersistentResponse(ctx context.Context, transport http.RoundTripper, credential Credential, id string) (persistentResponse, error) {
+	if !persistentResponseID.MatchString(id) {
+		return persistentResponse{}, errors.New("invalid persistent response to cancel")
+	}
+	return doPersistentResponseRequest(ctx, transport, credential, http.MethodPost, "/"+id+"/cancel", id, nil)
+}
+
+func doPersistentResponseRequest(ctx context.Context, transport http.RoundTripper, credential Credential, method, suffix, expectedID string, payload []byte) (persistentResponse, error) {
+	if err := validatePersistentCredential(credential); err != nil {
+		return persistentResponse{}, err
 	}
 	release, err := providerCalls.acquire(ctx)
 	if err != nil {
@@ -114,7 +125,7 @@ func requestPersistentResponse(ctx context.Context, transport http.RoundTripper,
 	defer release()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(payload))
+	request, err := http.NewRequestWithContext(ctx, method, openAIAPIURL+suffix, bytes.NewReader(payload))
 	if err != nil {
 		return persistentResponse{}, fmt.Errorf("build persistent response request: %w", err)
 	}
@@ -122,7 +133,7 @@ func requestPersistentResponse(ctx context.Context, transport http.RoundTripper,
 	request.GetBody = nil
 	request.Header.Set("Authorization", "Bearer "+credential.AccessToken)
 	request.Header.Set("Accept", "application/json")
-	if method == http.MethodPost {
+	if len(payload) != 0 {
 		request.Header.Set("Content-Type", "application/json")
 	}
 	if transport == nil {
@@ -148,7 +159,7 @@ func requestPersistentResponse(ctx context.Context, transport http.RoundTripper,
 	if err := json.Unmarshal(body, &result); err != nil {
 		return persistentResponse{}, wrapProviderFailure("persistent decode", response.StatusCode, errors.Join(err, backendErrorWithRequestID("persistent reasoning", requestID)))
 	}
-	if !persistentResponseID.MatchString(result.ID) || pollID != "" && result.ID != pollID {
+	if !persistentResponseID.MatchString(result.ID) || expectedID != "" && result.ID != expectedID {
 		return persistentResponse{}, wrapProviderFailure("persistent identity", response.StatusCode, backendErrorWithRequestID("invalid persistent response identity", requestID))
 	}
 	switch result.Status {

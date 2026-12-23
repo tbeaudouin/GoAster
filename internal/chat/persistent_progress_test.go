@@ -127,12 +127,10 @@ func TestPersistentProgressThroughTelegramStatus(t *testing.T) {
 	origin := scope(9, -20, 33)
 	start, _ := provider.tools.handler(persistentStartTool)
 	reply, err := start(origin, `{"task":"specific offline multi-step task"}`)
-	_, tail, ok := strings.Cut(reply, "/background confirm ")
-	id, _, _ := strings.Cut(tail, "\n")
-	if err != nil || !ok || !persistentJobID.MatchString(id) {
+	if err != nil || !strings.Contains(reply, "/background confirm\n") {
 		t.Fatal("proposal failed")
 	}
-	if reply := command(origin, "/background confirm "+id); !strings.Contains(reply, "run started") {
+	if reply := command(origin, "/background confirm"); !strings.Contains(reply, "run started") {
 		t.Fatal("confirmation failed")
 	}
 	wait := func(n int) {
@@ -146,7 +144,7 @@ func TestPersistentProgressThroughTelegramStatus(t *testing.T) {
 			t.Fatal("timed out waiting for offline provider request")
 		}
 	}
-	statusCommand := "/background status " + id
+	statusCommand := "/background status"
 	wait(1)
 	if got := command(origin, statusCommand); !strings.Contains(got, "No progress update yet.") {
 		t.Fatalf("missing waiting state: %q", got)
@@ -162,7 +160,11 @@ func TestPersistentProgressThroughTelegramStatus(t *testing.T) {
 			t.Fatal("progress was exposed outside its origin")
 		}
 	}
-	state, err := os.ReadFile(filepath.Join(directory, id+".json"))
+	entries, err := os.ReadDir(directory)
+	if err != nil || len(entries) != 1 {
+		t.Fatal("expected one durable job")
+	}
+	state, err := os.ReadFile(filepath.Join(directory, entries[0].Name()))
 	if err != nil || strings.Contains(string(state), syntheticSecret) {
 		t.Fatal("unredacted progress argument was saved")
 	}
@@ -170,7 +172,7 @@ func TestPersistentProgressThroughTelegramStatus(t *testing.T) {
 	if !ok {
 		t.Fatal("status tool missing")
 	}
-	sharedResult, err := status(origin, `{"id":"`+id+`"}`)
+	sharedResult, err := status(origin, `{}`)
 	if err != nil || sharedResult != got {
 		t.Fatal("status tool and command returned different checkpoints")
 	}

@@ -13,14 +13,15 @@ import (
 // A job is checkpointed before and after each operation with side effects.
 // A worker that encounters an in-flight marker on recovery must not replay it.
 type persistentWork struct {
-	ResponseID string             `json:"response_id,omitempty"`
-	Phase      string             `json:"phase"`
-	Deadline   time.Time          `json:"deadline"`
-	Calls      []persistentCall   `json:"calls,omitempty"`
-	SeenCalls  []string           `json:"seen_calls,omitempty"`
-	ToolCount  int                `json:"tool_count,omitempty"`
-	Result     string             `json:"result,omitempty"`
-	Progress   persistentProgress `json:"progress,omitzero"`
+	StopRequested bool               `json:"stop_requested,omitempty"`
+	ResponseID    string             `json:"response_id,omitempty"`
+	Phase         string             `json:"phase"`
+	Deadline      time.Time          `json:"deadline"`
+	Calls         []persistentCall   `json:"calls,omitempty"`
+	SeenCalls     []string           `json:"seen_calls,omitempty"`
+	ToolCount     int                `json:"tool_count,omitempty"`
+	Result        string             `json:"result,omitempty"`
+	Progress      persistentProgress `json:"progress,omitzero"`
 }
 
 type persistentCall struct {
@@ -123,6 +124,9 @@ func (w persistentWorker) advance(ctx context.Context, job persistentWork, task 
 				if _, err := save(marked); err != nil {
 					return job, err
 				}
+				if err := ctx.Err(); err != nil {
+					return marked, err
+				}
 				result, err := handler(ctx, call.Arguments)
 				if err != nil {
 					return marked, fmt.Errorf("persistent tool outcome uncertain: %w", err)
@@ -153,6 +157,9 @@ func (w persistentWorker) advance(ctx context.Context, job persistentWork, task 
 		if _, err := save(job); err != nil {
 			return job, err
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return job, err
 	}
 	response, err := w.request(ctx, requestID, payload)
 	if err != nil {

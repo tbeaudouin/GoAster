@@ -47,36 +47,35 @@ func TestPersistentRunConfirmationScopeAndOneUse(t *testing.T) {
 	if !ok {
 		t.Fatal("start tool missing")
 	}
-	proposal := func() string {
+	proposal := func() {
 		t.Helper()
 		reply, err := start(origin, `{"task":"specific offline task"}`)
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || !strings.Contains(reply, "Confirm in this chat/topic: /background confirm\nDecline: /background decline") || !strings.Contains(reply, "specific offline task") || !strings.Contains(reply, "billed separately") || !strings.Contains(reply, "Model: gpt-6.3-astra") || strings.Contains(reply, key) {
+			t.Fatal("missing ID-free confirmation preview")
 		}
-		const prefix = "/background confirm "
-		_, tail, ok := strings.Cut(reply, prefix)
-		id, _, _ := strings.Cut(tail, "\n")
-		if !ok || !persistentJobID.MatchString(id) || !strings.Contains(reply, "specific offline task") || !strings.Contains(reply, "billed separately") || !strings.Contains(reply, "Model: gpt-6.3-astra") || strings.Contains(reply, key) {
-			t.Fatal("missing exact confirmation preview")
-		}
-		return id
 	}
-	id := proposal()
-	confirm := "/background confirm " + id
+	proposal()
+	const confirm = "/background confirm"
+	if reply, err := start(origin, `{"task":"replacement"}`); err != nil || !strings.Contains(reply, "already has a pending") {
+		t.Fatal("pending proposal could be replaced")
+	}
+	if reply := command(origin, "/background status"); !strings.Contains(reply, "specific offline task") || strings.Contains(reply, "replacement") {
+		t.Fatal("status did not show the original pending proposal")
+	}
 	for _, wrong := range []context.Context{scope(8, -20, 33), scope(9, -21, 33), scope(9, -20, 32)} {
 		if strings.Contains(command(wrong, confirm), "run started") {
 			t.Fatal("wrong scope approved")
 		}
 	}
-	if !strings.Contains(command(origin, "/background decline "+id), "declined") || strings.Contains(command(origin, confirm), "run started") {
+	if !strings.Contains(command(origin, "/background decline"), "declined") || strings.Contains(command(origin, confirm), "run started") {
 		t.Fatal("declined proposal accepted")
 	}
-	id = proposal()
+	proposal()
 	key = ""
-	if reply := command(origin, "/background confirm "+id); !strings.Contains(reply, "private /env") || strings.Contains(reply, "run started") {
+	if reply := command(origin, confirm); !strings.Contains(reply, "private /env") || strings.Contains(reply, "run started") {
 		t.Fatal("confirmation did not reject a removed key")
 	}
-	if _, err := os.Lstat(filepath.Join(directory, id+".json")); !errors.Is(err, os.ErrNotExist) {
+	if entries, err := os.ReadDir(directory); err != nil || len(entries) != 0 {
 		t.Fatal("confirmation without the key created a durable job")
 	}
 	if reply, err := start(origin, `{"task":"specific offline task"}`); err != nil || !strings.Contains(reply, "private /env") || strings.Contains(reply, "/background confirm") {
@@ -88,8 +87,7 @@ func TestPersistentRunConfirmationScopeAndOneUse(t *testing.T) {
 		t.Fatal("provider contacted without confirmation")
 	default:
 	}
-	id = proposal()
-	confirm = "/background confirm " + id
+	proposal()
 	if reply := command(origin, confirm); !strings.Contains(reply, "run started") {
 		t.Fatalf("valid confirmation rejected: %s", reply)
 	}
@@ -109,7 +107,7 @@ func TestPersistentRunConfirmationScopeAndOneUse(t *testing.T) {
 		t.Fatal("confirmed run did not submit")
 	}
 	for deadline := time.Now().Add(5 * time.Second); ; {
-		if strings.Contains(command(origin, "/background status "+id), "known result") {
+		if strings.Contains(command(origin, "/background status"), "known result") {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -117,7 +115,7 @@ func TestPersistentRunConfirmationScopeAndOneUse(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if strings.Contains(command(scope(9, -20, 34), "/background status "+id), "known result") {
+	if strings.Contains(command(scope(9, -20, 34), "/background status"), "known result") {
 		t.Fatal("result leaked to another topic")
 	}
 }

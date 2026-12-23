@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"time"
 
 	"goaster/internal/filesync"
 	"goaster/internal/protectedfile"
@@ -27,11 +28,20 @@ func (o persistentOrigin) valid() bool {
 }
 
 type persistentJob struct {
+	CreatedAt        time.Time        `json:"created_at,omitzero"`
 	ID               string           `json:"id"`
 	Origin           persistentOrigin `json:"origin"`
 	ConversationType string           `json:"conversation_type"`
 	Task             string           `json:"task"`
 	Work             persistentWork   `json:"work"`
+}
+
+func (job persistentJob) created() time.Time {
+	if !job.CreatedAt.IsZero() {
+		return job.CreatedAt
+	}
+	// The previous format stored only the deadline, which may be shortened by the provider.
+	return job.Work.Deadline.Add(-24 * time.Hour)
 }
 
 type persistentStore struct{ directory string }

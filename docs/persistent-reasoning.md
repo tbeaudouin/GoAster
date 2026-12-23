@@ -9,17 +9,26 @@ through private `/env`; you do not need to switch login mode. GoAster checks
 for the key locally before proposing and rechecks on confirmation. These
 checks do not validate or contact OpenAI, and do not change your chat login.
 
-Review the proposed task, then send `/background confirm ID` in the same chat
-and topic within ten minutes. `/background decline ID` discards the proposal.
-GoAster does not submit the task before confirmation. Use `/background status ID`
-from the same account, chat, and topic. While a run is active, status shows
+Each Telegram chat and topic can have one pending proposal or active run. Review
+the task, then send `/background confirm` in the same chat and topic within ten
+minutes. `/background decline` discards the proposal. GoAster does not submit
+work before confirmation. No command needs a run ID. Use `/background status`
+from the same account, chat, and topic to see any pending proposal, the active
+run, or the latest result. While a run is active, status shows
 its latest timestamped checklist (done, in progress, blocked, or next), or
 “No progress update yet.” The model can replace its checklist at meaningful
 checkpoints. GoAster records it when it receives the model's progress tool
 call; it cannot report what's happening during uninterrupted provider
 reasoning or an ongoing tool call. Progress updates count toward the run's
 tool budget. When the run completes, status shows the final answer instead.
-This version does not send an unsolicited completion message.
+GoAster does not send an unsolicited completion message.
+
+Use `/background stop` to request cancellation of the active run. This stops
+GoAster from continuing the task and requests cancellation of a known pending
+provider response. It cannot undo completed actions or guarantee that an
+in-flight submission or tool action had no effect. Use `/background status`
+to check the outcome. The standalone `/stop` command still cancels only the
+active chat turn.
 
 Background runs can use the same shell and environment as foreground runs.
 They do not receive direct cron, migration scheduling, or nested-start tools.

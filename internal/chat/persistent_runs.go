@@ -42,6 +42,28 @@ func persistentRequester(ctx context.Context) persistentOrigin {
 	return persistentOrigin{UserID: userID, ChatID: chatID, ThreadID: threadID}
 }
 
+type persistentActiveRun struct {
+	id     string
+	cancel context.CancelFunc
+}
+
+type persistentRunRef struct {
+	id      string
+	created time.Time
+}
+
+const persistentCommandUsage = "Usage: /background confirm, /background decline, /background status, or /background stop."
+const persistentRunNotFound = "Background run not found in this conversation."
+
+func persistentInFlight(phase string) bool {
+	switch phase {
+	case "ready", "polling", "tools", "submitting", "running_tool", "cancelling":
+		return true
+	default:
+		return false
+	}
+}
+
 type persistentProposal struct {
 	job     persistentJob
 	expires time.Time
@@ -70,8 +92,9 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, owner f
 	var mu sync.Mutex
 	var workers sync.WaitGroup
 	var stopping bool
-	proposals := make(map[string]persistentProposal)
-	active := make(map[string]bool)
+	proposals := make(map[persistentOrigin]persistentProposal)
+	active := make(map[persistentOrigin]persistentActiveRun)
+	latest := make(map[persistentOrigin]persistentRunRef)
 	authorized := func(origin persistentOrigin) bool {
 		if !origin.valid() {
 			return false
@@ -92,15 +115,51 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, owner f
 	}
 	launch := func(job persistentJob) {
 		// Called with mu held; no model traffic or tools run on the chat handler.
-		active[job.ID] = true
+		origin, id := job.Origin, job.ID
+		jobCtx := WithConversationThreadID(WithConversationID(WithConversationType(ctx, job.ConversationType), origin.ChatID), origin.ThreadID)
+		jobCtx, cancelJob := context.WithDeadline(jobCtx, job.Work.Deadline.Add(30*time.Second))
+		active[origin] = persistentActiveRun{id: id, cancel: cancelJob}
 		workers.Go(func() {
-			defer func() { mu.Lock(); delete(active, job.ID); mu.Unlock() }()
-			initial := job.Work.Phase
-			jobCtx := WithConversationThreadID(WithConversationID(WithConversationType(ctx, job.ConversationType), job.Origin.ChatID), job.Origin.ThreadID)
-			jobCtx, cancelJob := context.WithDeadline(jobCtx, job.Work.Deadline.Add(30*time.Second))
 			defer cancelJob()
-			checkpoint := func(work persistentWork) error { next := job; next.Work = work; return store.save(next, false) }
+			// Only this worker advances the run. Stop marks the durable record under
+			// the same lock, so a racing checkpoint cannot erase the request.
+			defer func() {
+				mu.Lock()
+				current, err := store.load(id)
+				if err == nil && current.Work.StopRequested && persistentInFlight(current.Work.Phase) && ctx.Err() == nil {
+					mu.Unlock()
+					finishPersistentStop(ctx, store, current, func() (map[string]string, error) {
+						if !authorized(origin) {
+							return nil, errors.New("original requester no longer authorized")
+						}
+						return environment()
+					}, transport)
+					mu.Lock()
+				}
+				delete(active, origin)
+				mu.Unlock()
+			}()
+			initial := job.Work.Phase
+			checkpoint := func(work persistentWork) error {
+				mu.Lock()
+				defer mu.Unlock()
+				next, err := store.load(id)
+				if err != nil {
+					return err
+				}
+				if next.Work.StopRequested {
+					return context.Canceled
+				}
+				next.Work = work
+				return store.save(next, false)
+			}
 			fail := func(err error, phase string) {
+				mu.Lock()
+				current, loadErr := store.load(id)
+				mu.Unlock()
+				if loadErr == nil && current.Work.StopRequested {
+					return
+				}
 				diagnostics.Error("persistent.worker", err, diagnostics.Field{Key: "phase", Value: phase}, diagnostics.Field{Key: "model", Value: persistentReasoningModel})
 				// On shutdown, retain the last durable marker for startup reconciliation.
 				if ctx.Err() != nil {
@@ -119,6 +178,9 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, owner f
 				if err := checkpoint(next); err != nil {
 					diagnostics.Error("persistent.failure_checkpoint", err)
 				}
+			}
+			if job.Work.StopRequested {
+				return
 			}
 			if !authorized(job.Origin) {
 				fail(errors.New("original requester no longer authorized"), initial)
@@ -217,9 +279,24 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, owner f
 		mu.Lock()
 		defer mu.Unlock()
 		now := time.Now()
-		for id, p := range proposals {
-			if !now.Before(p.expires) || p.job.Origin == origin {
-				delete(proposals, id)
+		if stopping || ctx.Err() != nil {
+			return "Background request was cancelled.", nil
+		}
+		for scope, p := range proposals {
+			if !now.Before(p.expires) {
+				delete(proposals, scope)
+			}
+		}
+		if _, ok := proposals[origin]; ok {
+			return "This topic already has a pending background proposal. Use /background status, /background confirm, or /background decline.", nil
+		}
+		if _, ok := active[origin]; ok {
+			return "This topic already has a background run. Use /background status or /background stop.", nil
+		}
+		if ref, ok := latest[origin]; ok {
+			job, err := store.load(ref.id)
+			if err != nil || persistentInFlight(job.Work.Phase) {
+				return "The previous background run is unresolved. Use /background status.", nil
 			}
 		}
 		if len(proposals) >= 32 {
@@ -227,19 +304,36 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, owner f
 		}
 		var random [16]byte
 		if _, err := rand.Read(random[:]); err != nil {
-			return "", fmt.Errorf("generate confirmation reference: %w", err)
+			return "", fmt.Errorf("generate background job reference: %w", err)
 		}
 		id := hex.EncodeToString(random[:])
-		proposals[id] = persistentProposal{job: persistentJob{ID: id, Origin: origin, ConversationType: ConversationType(ctx), Task: request.Task}, expires: now.Add(10 * time.Minute)}
-		return fmt.Sprintf("Proposed persistent background task (up to 24 hours; API usage is billed separately):\n%s\nModel: %s\nAuthentication: OpenAI API key for this run only; regular chat is unchanged.\nConfirm in this chat/topic: /background confirm %s\nDecline: /background decline %s", request.Task, persistentReasoningModel, id, id), nil
+		proposals[origin] = persistentProposal{job: persistentJob{ID: id, Origin: origin, ConversationType: ConversationType(ctx), Task: request.Task}, expires: now.Add(10 * time.Minute)}
+		return fmt.Sprintf("Proposed persistent background task (up to 24 hours; API usage is billed separately):\n%s\nModel: %s\nAuthentication: OpenAI API key for this run only; regular chat is unchanged.\nConfirm in this chat/topic: /background confirm\nDecline: /background decline", request.Task, persistentReasoningModel), nil
 	}
-	status := func(origin persistentOrigin, id string) string {
-		if !persistentJobID.MatchString(id) || !authorized(origin) {
-			return "Background run not found in this conversation."
+	pending := func(origin persistentOrigin) (persistentProposal, bool) {
+		p, ok := proposals[origin]
+		if ok && !time.Now().Before(p.expires) {
+			delete(proposals, origin)
+			ok = false
 		}
-		job, err := store.load(id)
+		return p, ok
+	}
+	status := func(origin persistentOrigin) string {
+		mu.Lock()
+		defer mu.Unlock()
+		if p, ok := pending(origin); ok {
+			return "Background proposal pending.\n" + p.job.Task + "\nUse /background confirm or /background decline."
+		}
+		ref := latest[origin]
+		if run, ok := active[origin]; ok {
+			ref.id = run.id
+		}
+		if ref.id == "" {
+			return persistentRunNotFound
+		}
+		job, err := store.load(ref.id)
 		if err != nil || job.Origin != origin {
-			return "Background run not found in this conversation."
+			return persistentRunNotFound
 		}
 		switch job.Work.Phase {
 		case "completed":
@@ -248,9 +342,16 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, owner f
 			return "Background run reached its reasoning deadline."
 		case "uncertain":
 			return "Background run stopped: a submission or tool outcome is uncertain and was not replayed."
+		case "stopped":
+			return "Background run stopped. The provider response had already ended."
+		case "stop_uncertain":
+			return "Background run stopped locally. Cancellation of provider work or the outcome of an in-flight action could not be confirmed."
 		case "failed", "incomplete", "cancelled":
 			return "Background run ended: " + job.Work.Phase + "."
 		default:
+			if job.Work.StopRequested {
+				return "Background stop requested; cancellation is pending."
+			}
 			return job.Work.Progress.runningStatus()
 		}
 	}
@@ -283,14 +384,21 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, owner f
 		stop()
 		return nil, nil, err
 	}
-	if err := register(persistentStatusTool, "Read the status, latest checklist, or result of a persistent run from the same authorized Telegram conversation.", "id", func(ctx context.Context, args string) (string, error) {
-		var request struct {
-			ID string `json:"id"`
-		}
-		if json.Unmarshal([]byte(args), &request) != nil {
-			return "Provide a valid background run ID.", nil
-		}
-		return status(persistentRequester(ctx), request.ID), nil
+	if err := provider.RegisterTool(Tool{
+		Name:        persistentStatusTool,
+		Description: "Read the current background proposal, run checklist, or latest result in this authorized Telegram chat and topic. No run ID is needed.",
+		Parameters:  map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
+		Handler: func(ctx context.Context, args string) (string, error) {
+			origin := persistentRequester(ctx)
+			if !authorized(origin) {
+				return persistentRunNotFound, nil
+			}
+			var request map[string]json.RawMessage
+			if json.Unmarshal([]byte(args), &request) != nil || request == nil || len(request) != 0 {
+				return "Use an empty JSON object to check background status.", nil
+			}
+			return status(origin), nil
+		},
 	}); err != nil {
 		stop()
 		return nil, nil, err
@@ -301,6 +409,9 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, owner f
 		return nil, nil, err
 	}
 	mu.Lock()
+	// Upgrade old state without replaying multiple runs in a topic. Prefer a
+	// pending stop over another old run so a durable stop request survives.
+	recoverable := make(map[persistentOrigin]persistentJob)
 	for _, entry := range entries {
 		id := strings.TrimSuffix(entry.Name(), ".json")
 		if id == entry.Name() || !persistentJobID.MatchString(id) {
@@ -311,54 +422,112 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, owner f
 			diagnostics.Error("persistent.recovery", err)
 			continue
 		}
-		switch job.Work.Phase {
-		case "ready", "polling", "tools", "submitting", "running_tool":
-			launch(job)
+		ref := persistentRunRef{id: id, created: job.created()}
+		if prior := latest[job.Origin]; prior.id == "" || !ref.created.Before(prior.created) {
+			latest[job.Origin] = ref
 		}
+		if !persistentInFlight(job.Work.Phase) {
+			continue
+		}
+		if other, ok := recoverable[job.Origin]; ok {
+			if (!job.Work.StopRequested && other.Work.StopRequested) ||
+				(job.Work.StopRequested == other.Work.StopRequested && job.created().Before(other.created())) {
+				job, other = other, job
+			}
+			other.Work.Phase = "uncertain"
+			if err := store.save(other, false); err != nil {
+				mu.Unlock()
+				stop()
+				return nil, nil, fmt.Errorf("reconcile duplicate background run: %w", err)
+			}
+		}
+		recoverable[job.Origin] = job
+	}
+	for _, job := range recoverable {
+		launch(job)
 	}
 	mu.Unlock()
 	command := func(ctx context.Context, text string) string {
 		origin := persistentRequester(ctx)
 		args := strings.Fields(text)
-		if len(args) != 3 || args[0] != telegramcommands.BackgroundCommand || !persistentJobID.MatchString(args[2]) {
-			return "Usage: /background confirm ID, /background decline ID, or /background status ID."
+		if len(args) != 2 || args[0] != telegramcommands.BackgroundCommand {
+			return persistentCommandUsage
 		}
 		if !authorized(origin) {
-			return "Background run not found in this conversation."
+			return persistentRunNotFound
 		}
-		action, id := args[1], args[2]
+		action := args[1]
 		if action == "status" {
-			return status(origin, id)
+			return status(origin)
 		}
-		if action != "confirm" && action != "decline" {
-			return "Unknown background action."
+		if action != "confirm" && action != "decline" && action != "stop" {
+			return persistentCommandUsage
 		}
 		mu.Lock()
 		defer mu.Unlock()
 		if stopping || ctx.Err() != nil {
 			return "Background request was cancelled."
 		}
-		p, ok := proposals[id]
-		if !ok || p.job.Origin != origin || !time.Now().Before(p.expires) {
-			return "No matching, unexpired background proposal in this conversation."
+		if action == "stop" {
+			run, ok := active[origin]
+			if !ok {
+				return "No running background task in this conversation. To discard a proposal, use /background decline."
+			}
+			job, err := store.load(run.id)
+			if err == nil && !persistentInFlight(job.Work.Phase) {
+				return "The background run has already ended. Use /background status."
+			}
+			if err == nil && job.Work.StopRequested {
+				return "Background stop already requested. Use /background status."
+			}
+			if err == nil {
+				job.Work.StopRequested = true
+				err = store.save(job, false)
+				// Publication can precede a directory sync error. If the stop
+				// marker is visible, still wake the worker to reconcile it.
+				if err != nil {
+					if current, readErr := store.load(run.id); readErr == nil && current.Work.StopRequested {
+						run.cancel()
+					}
+				}
+			}
+			if err != nil {
+				diagnostics.Error("persistent.stop.checkpoint", err)
+				return "Could not record a background stop request. Check /background status before trying again."
+			}
+			run.cancel()
+			return "Background stop requested. Use /background status to check the outcome."
 		}
-		delete(proposals, id)
+		p, ok := pending(origin)
+		if !ok {
+			return "No pending background proposal in this conversation."
+		}
 		if action == "decline" {
+			delete(proposals, origin)
 			return "Background proposal declined."
 		}
 		if len(active) >= 4 {
-			return "Background capacity is full. Request a new proposal later."
+			return "Background capacity is full. Try confirming again before the proposal expires."
 		}
 		if err := checkAPIKey(); err != nil {
+			delete(proposals, origin)
 			return persistentEligibilityReply(err) + " Request a new proposal after resolving this."
 		}
-		p.job.Work = persistentWork{Phase: "ready", Deadline: time.Now().Add(24 * time.Hour)}
+		delete(proposals, origin)
+		p.job.CreatedAt = time.Now().UTC()
+		p.job.Work = persistentWork{Phase: "ready", Deadline: p.job.CreatedAt.Add(24 * time.Hour)}
 		if err := store.save(p.job, true); err != nil {
 			diagnostics.Error("persistent.confirm.checkpoint", err)
-			return "Could not confirm durable launch. Check status before requesting a new run: /background status " + id
+			// Publication may have succeeded before directory sync failed. Do not
+			// launch or queue another job while the durable record is unresolved.
+			if _, loadErr := store.load(p.job.ID); !errors.Is(loadErr, os.ErrNotExist) {
+				latest[origin] = persistentRunRef{id: p.job.ID, created: p.job.CreatedAt}
+			}
+			return "Could not confirm durable launch. Check /background status before requesting a new run."
 		}
+		latest[origin] = persistentRunRef{id: p.job.ID, created: p.job.CreatedAt}
 		launch(p.job)
-		return "Background run started. Check status or retrieve the result: /background status " + id
+		return "Background run started. Use /background status to check progress or retrieve the result."
 	}
 	return command, stop, nil
 }

@@ -98,8 +98,8 @@ var catalog = []Command{
 		Access:          "Paired account only, in a private chat, group, or supergroup. Use /m to view the current model or /m MODEL_OR_ALIAS to select one; attachments are not accepted.",
 	},
 	{
-		Name: "background", Usage: "/background confirm|decline|status ID",
-		HelpDescription: "Confirm or decline a persistent reasoning run; status shows the latest checklist or final result.",
+		Name: "background", Usage: "/background confirm|decline|status|stop",
+		HelpDescription: "Confirm, decline, check status, or stop a persistent background task. No run ID is needed.",
 		MenuDescription: "Manage persistent reasoning runs",
 		Access:          "Paired account only, in the original chat and Telegram topic. No attachments.",
 	},
