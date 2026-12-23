@@ -49,6 +49,25 @@ func TestShippedModelConfigIsInstalledAndUsed(t *testing.T) {
 	}
 }
 
+func TestShippedClaudeModelsAndEmergencyDefault(t *testing.T) {
+	registry := NewModelRegistryAt(filepath.Join(t.TempDir(), "claude-models.json"))
+	config, err := registry.decode(appconfig.ClaudeModels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ConfiguredModel{
+		{ID: "claude-sonnet-5-6", Alias: "sonnet"},
+		{ID: "claude-haiku-5-5", Alias: "haiku"},
+		{ID: "claude-opus-5-6", Alias: "opus"},
+	}
+	if !reflect.DeepEqual(config.Models, want) {
+		t.Fatalf("embedded Claude models = %+v, want %+v", config.Models, want)
+	}
+	if fallback := registry.emergency(); fallback.Provider != "claude" || !reflect.DeepEqual(fallback.Models, want[:1]) {
+		t.Fatalf("Claude emergency configuration = %+v, want sonnet default", fallback)
+	}
+}
+
 func TestModelCommandRecognizesOnlyM(t *testing.T) {
 	for _, item := range []struct {
 		message string

@@ -138,7 +138,7 @@ func (r ModelRegistry) embedded() []byte {
 
 func (r ModelRegistry) emergency() ModelConfig {
 	if r.claude() {
-		return ModelConfig{Provider: "claude", Models: []ConfiguredModel{{ID: "claude-sonnet-5-5", Alias: "sonnet"}}}
+		return ModelConfig{Provider: "claude", Models: []ConfiguredModel{{ID: "claude-sonnet-5-6", Alias: "sonnet"}}}
 	}
 	return emergencyConfig()
 }
