@@ -19,6 +19,7 @@ import (
 	"goaster/internal/telegramcommands"
 )
 
+const persistentReadinessTool = "persistent_run_readiness"
 const persistentStartTool = "persistent_run_start"
 const persistentStatusTool = "persistent_run_status"
 
@@ -87,7 +88,7 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, current
 			return fmt.Errorf("check selected model: %w", err)
 		}
 		if state.Selection.ID != persistentReasoningModel {
-			return fmt.Errorf("persistent reasoning requires %s; selected model is %s", persistentReasoningModel, state.Selection.ID)
+			return errPersistentModelRequired
 		}
 		values, err := environment()
 		if err != nil {
@@ -236,7 +237,7 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, current
 		}
 		id := hex.EncodeToString(random[:])
 		proposals[id] = persistentProposal{job: persistentJob{ID: id, Origin: origin, ConversationType: ConversationType(ctx), Task: request.Task}, expires: now.Add(10 * time.Minute)}
-		return fmt.Sprintf("Proposed persistent background task (up to 24 hours; API usage is billed separately):\n%s\nModel: %s\nAuthentication: OpenAI API key\nConfirm in this chat/topic: /background confirm %s\nDecline: /background decline %s", request.Task, persistentReasoningModel, id, id), nil
+		return fmt.Sprintf("Proposed persistent background task (up to 24 hours; API usage is billed separately):\n%s\nModel: %s\nAuthentication: OpenAI API key for this run only; regular chat is unchanged.\nConfirm in this chat/topic: /background confirm %s\nDecline: /background decline %s", request.Task, persistentReasoningModel, id, id), nil
 	}
 	status := func(origin persistentOrigin, id string) string {
 		if !persistentJobID.MatchString(id) || !authorized(origin) {
@@ -262,7 +263,29 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, current
 	register := func(name, description, field string, handler ToolHandler) error {
 		return provider.RegisterTool(Tool{Name: name, Description: description, Parameters: map[string]any{"type": "object", "properties": map[string]any{field: map[string]any{"type": "string"}}, "required": []string{field}, "additionalProperties": false}, Handler: handler})
 	}
-	if err := register(persistentStartTool, "Propose, but never start, a persistent background run when requested. Present the returned proposal and exact confirmation command verbatim.", "task", propose); err != nil {
+	if err := provider.RegisterTool(Tool{
+		Name:        persistentReadinessTool,
+		Description: "Before proposing a requested persistent background run, check the selected Astra model and whether an OpenAI API key is configured. This check is local only: it does not expose credentials, call OpenAI, or propose or start a run.",
+		Parameters:  map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
+		Handler: func(ctx context.Context, args string) (string, error) {
+			origin := persistentRequester(ctx)
+			if !authorized(origin) {
+				return "A paired Telegram requester is required to check background readiness.", nil
+			}
+			var request map[string]json.RawMessage
+			if json.Unmarshal([]byte(args), &request) != nil || request == nil || len(request) != 0 {
+				return "Use an empty JSON object to check background readiness.", nil
+			}
+			if err := selection(origin.ChatID); err != nil {
+				return persistentEligibilityReply(err), nil
+			}
+			return "Ready to propose: Astra is selected and an OpenAI API key is configured. Confirmed runs use separately billed API usage; regular chat authentication is unchanged.", nil
+		},
+	}); err != nil {
+		stop()
+		return nil, nil, err
+	}
+	if err := register(persistentStartTool, "After persistent_run_readiness reports ready, propose, but never start, the requested persistent background run. Present the returned proposal and exact confirmation command verbatim.", "task", propose); err != nil {
 		stop()
 		return nil, nil, err
 	}
@@ -365,22 +388,26 @@ func persistentEnvironment() (map[string]string, error) {
 }
 
 func persistentAPIKey(values map[string]string) Credential {
-	if values[localenv.OpenAIModeName] != localenv.OpenAIAPIKeyMode {
-		return Credential{}
-	}
+	// Persistent requests always use the Responses API. Leave the saved chat
+	// mode and subscription credentials untouched.
 	key := strings.TrimSpace(values[localenv.OpenAIKeyName])
-	if strings.ContainsAny(key, "\r\n\t ") {
-		key = ""
+	for _, ch := range key {
+		if ch < '!' || ch > '~' {
+			key = ""
+			break
+		}
 	}
 	return Credential{apiKeyMode: true, AccessToken: key}
 }
 
 func persistentEligibilityReply(err error) string {
-	// Only the fixed eligibility messages and a registry-validated model ID are
-	// returned to chat; opaque settings/IO failures belong in diagnostics.
-	if strings.HasPrefix(err.Error(), "persistent reasoning ") || err.Error() == "OpenAI API key is unavailable" {
-		return err.Error()
+	switch {
+	case errors.Is(err, errPersistentModelRequired):
+		return "Persistent reasoning requires Astra (" + persistentReasoningModel + "). Select it first."
+	case errors.Is(err, errPersistentAPIKeyUnavailable):
+		return "Persistent reasoning needs OPENAI_API_KEY. Add or correct it through private /env; you do not need to switch chat login modes."
+	default:
+		diagnostics.Error("persistent.eligibility", err)
+		return "Persistent reasoning eligibility could not be verified."
 	}
-	diagnostics.Error("persistent.eligibility", err)
-	return "Persistent reasoning eligibility could not be verified."
 }

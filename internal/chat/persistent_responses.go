@@ -15,7 +15,11 @@ const persistentReasoningModel = "gpt-6.3-astra"
 
 const persistentRunInstructions = "Do not create or change schedules, start another agent run, or work around approval gates through shell, scripts, or indirect interfaces. If the task requires one of those actions, report it for a foreground turn. Approval to start this run is not approval for other gated actions."
 
-var persistentResponseID = regexp.MustCompile(`^resp_[a-zA-Z0-9_-]{1,200}$`)
+var (
+	persistentResponseID           = regexp.MustCompile(`^resp_[a-zA-Z0-9_-]{1,200}$`)
+	errPersistentModelRequired     = errors.New("persistent reasoning requires " + persistentReasoningModel)
+	errPersistentAPIKeyUnavailable = errors.New("OpenAI API key is unavailable")
+)
 
 type persistentResponse struct {
 	ID         string            `json:"id"`
@@ -28,13 +32,13 @@ type persistentResponse struct {
 
 func persistentEligibility(model string, credential Credential) error {
 	if model != persistentReasoningModel {
-		return fmt.Errorf("persistent reasoning requires %s; selected model is %s", persistentReasoningModel, model)
+		return errPersistentModelRequired
 	}
 	if !credential.apiKeyMode || credential.claudeMode {
 		return errors.New("persistent reasoning is not verified for the selected authentication path")
 	}
 	if credential.AccessToken == "" {
-		return errors.New("OpenAI API key is unavailable")
+		return errPersistentAPIKeyUnavailable
 	}
 	return nil
 }
@@ -84,7 +88,7 @@ func persistentPayload(previous string, input []codexInputItem, tools []codexToo
 
 func persistentToolAllowed(name string) bool {
 	switch name {
-	case "cron", "cron_disable_self", migrationToolName, persistentStartTool:
+	case "cron", "cron_disable_self", migrationToolName, persistentStartTool, persistentReadinessTool:
 		return false
 	default:
 		return true

@@ -1,10 +1,13 @@
 # Persistent reasoning in Telegram
 
 Ask GoAster to run a task in the background. The active model must be
-`gpt-6.3-astra`, selected through the existing model registry. The API-key path
-uses OpenAI's beta Responses background mode and bills API usage. ChatGPT
-subscription support is unverified and is not enabled. GoAster does not switch
-models or authentication modes for you.
+`gpt-6.3-astra`, selected through the existing model registry. Persistent reasoning
+uses OpenAI's beta Responses background mode with separately billed API usage.
+GoAster uses `OPENAI_API_KEY` from its protected settings for the background
+run only, even when your regular chat uses a ChatGPT subscription. Add the key
+through private `/env`; you do not need to switch login mode. GoAster checks
+Astra and the key locally before proposing and rechecks on confirmation. These
+checks do not validate or contact OpenAI, and do not change your chat login.
 
 Review the proposed task, then send `/background confirm ID` in the same chat
 and topic within ten minutes. `/background decline ID` discards the proposal.

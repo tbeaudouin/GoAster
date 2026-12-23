@@ -11,7 +11,7 @@ import (
 )
 
 func TestPersistentPayload(t *testing.T) {
-	tools := []codexTool{shellExecuteCodexTool, {Name: "cron"}, {Name: "cron_disable_self"}, {Name: "persistent_run_start"}}
+	tools := []codexTool{shellExecuteCodexTool, {Name: "cron"}, {Name: "cron_disable_self"}, {Name: persistentStartTool}, {Name: persistentReadinessTool}}
 	for _, previous := range []string{"", "resp_previous"} {
 		input := []codexInputItem{{Type: "message", Role: "user", Content: []codexInputContent{{Type: "input_text", Text: "test task"}}}}
 		if previous != "" {
