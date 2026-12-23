@@ -12,7 +12,13 @@ checks do not validate or contact OpenAI, and do not change your chat login.
 Review the proposed task, then send `/background confirm ID` in the same chat
 and topic within ten minutes. `/background decline ID` discards the proposal.
 GoAster does not submit the task before confirmation. Use `/background status ID`
-from the same account, chat, and topic to check progress or retrieve the result.
+from the same account, chat, and topic. While a run is active, status shows
+its latest timestamped checklist (done, in progress, blocked, or next), or
+“No progress update yet.” The model can replace its checklist at meaningful
+checkpoints. GoAster records it when it receives the model's progress tool
+call; it cannot report what's happening during uninterrupted provider
+reasoning or an ongoing tool call. Progress updates count toward the run's
+tool budget. When the run completes, status shows the final answer instead.
 This version does not send an unsolicited completion message.
 
 Background runs can use the same shell and environment as foreground runs.

@@ -11,7 +11,7 @@ import (
 )
 
 func TestPersistentPayload(t *testing.T) {
-	tools := []codexTool{shellExecuteCodexTool, {Name: "cron"}, {Name: "cron_disable_self"}, {Name: persistentStartTool}, {Name: persistentReadinessTool}}
+	tools := []codexTool{shellExecuteCodexTool, {Name: "cron"}, {Name: "cron_disable_self"}, {Name: persistentStartTool}, {Name: persistentReadinessTool}, {Name: persistentProgressTool}}
 	for _, previous := range []string{"", "resp_previous"} {
 		input := []codexInputItem{{Type: "message", Role: "user", Content: []codexInputContent{{Type: "input_text", Text: "test task"}}}}
 		if previous != "" {
@@ -33,13 +33,13 @@ func TestPersistentPayload(t *testing.T) {
 		if err := json.Unmarshal(body, &req); err != nil {
 			t.Fatal(err)
 		}
-		if req.Model != persistentReasoningModel || !req.Background || !req.Store || req.Previous != previous || !strings.Contains(req.Instructions, persistentRunInstructions) || len(req.Input) != 1 || req.Input[0].Type != input[0].Type {
+		if req.Model != persistentReasoningModel || !req.Background || !req.Store || req.Previous != previous || !strings.Contains(req.Instructions, persistentRunInstructions) || !strings.Contains(req.Instructions, persistentProgressInstructions) || len(req.Input) != 1 || req.Input[0].Type != input[0].Type {
 			t.Fatal("incorrect request properties")
 		}
 		if len(req.Reasoning) != 1 || string(req.Reasoning["experimental"]) != `{"persistent":{"deadline":"24h"}}` {
 			t.Fatal("incorrect reasoning settings")
 		}
-		if len(req.Tools) != 2 || len(req.Tools[0]) != 1 || req.Tools[0]["type"] != "clock" || req.Tools[1]["name"] != "shell_execute" || req.Tools[1]["strict"] != false {
+		if len(req.Tools) != 3 || len(req.Tools[0]) != 1 || req.Tools[0]["type"] != "clock" || req.Tools[1]["name"] != persistentProgressTool || req.Tools[1]["type"] != "function" || req.Tools[2]["name"] != "shell_execute" || req.Tools[2]["strict"] != false {
 			t.Fatal("incorrect tool visibility or schema")
 		}
 	}

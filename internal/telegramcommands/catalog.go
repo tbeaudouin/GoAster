@@ -99,7 +99,7 @@ var catalog = []Command{
 	},
 	{
 		Name: "background", Usage: "/background confirm|decline|status ID",
-		HelpDescription: "Confirm, decline, or check a persistent reasoning run.",
+		HelpDescription: "Confirm or decline a persistent reasoning run; status shows the latest checklist or final result.",
 		MenuDescription: "Manage persistent reasoning runs",
 		Access:          "Paired account only, in the original chat and Telegram topic. No attachments.",
 	},

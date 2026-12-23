@@ -55,9 +55,9 @@ func persistentPayload(previous string, input []codexInputItem, tools []codexToo
 	definitions := []any{struct {
 		Type string `json:"type"`
 	}{Type: "clock"}}
-	for _, tool := range tools {
+	for i, tool := range append([]codexTool{persistentProgressToolDefinition}, tools...) {
 		// The worker must also apply this predicate at dispatch.
-		if !persistentToolAllowed(tool.Name) {
+		if (i > 0 && tool.Name == persistentProgressTool) || !persistentToolAllowed(tool.Name) {
 			continue
 		}
 		definitions = append(definitions, struct {
@@ -77,7 +77,7 @@ func persistentPayload(previous string, input []codexInputItem, tools []codexToo
 		Instructions string           `json:"instructions"`
 		Tools        []any            `json:"tools"`
 		Reasoning    json.RawMessage  `json:"reasoning"`
-	}{persistentReasoningModel, true, true, previous, input, instructions + "\n\n" + persistentRunInstructions, definitions,
+	}{persistentReasoningModel, true, true, previous, input, instructions + "\n\n" + persistentRunInstructions + "\n\n" + persistentProgressInstructions, definitions,
 		json.RawMessage(`{"experimental":{"persistent":{"deadline":"24h"}}}`)}
 	return json.Marshal(payload)
 }

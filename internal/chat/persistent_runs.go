@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"strings"
@@ -168,6 +169,12 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, owner f
 					return
 				}
 				worker := persistentWorker{checkpoint: checkpoint, handler: registrar.persistentHandler, tools: registrar.persistentTools(callCtx), instructions: instructions, limit: limit, now: time.Now,
+					redactProgress: func(label string) string {
+						// Redact overlapping values together, including the exact key in use.
+						redactions := maps.Clone(values)
+						redactions[localenv.OpenAIKeyName] = credential.AccessToken
+						return redactShellOutput(label, redactions)
+					},
 					request: func(requestCtx context.Context, id string, payload []byte) (persistentResponse, error) {
 						return requestPersistentResponse(requestCtx, transport, credential, id, payload)
 					}}
@@ -244,7 +251,7 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, owner f
 		case "failed", "incomplete", "cancelled":
 			return "Background run ended: " + job.Work.Phase + "."
 		default:
-			return "Background run is in progress."
+			return job.Work.Progress.runningStatus()
 		}
 	}
 	register := func(name, description, field string, handler ToolHandler) error {
@@ -276,7 +283,7 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, owner f
 		stop()
 		return nil, nil, err
 	}
-	if err := register(persistentStatusTool, "Read the status or result of a persistent run from the same authorized Telegram conversation.", "id", func(ctx context.Context, args string) (string, error) {
+	if err := register(persistentStatusTool, "Read the status, latest checklist, or result of a persistent run from the same authorized Telegram conversation.", "id", func(ctx context.Context, args string) (string, error) {
 		var request struct {
 			ID string `json:"id"`
 		}

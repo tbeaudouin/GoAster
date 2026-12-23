@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -12,31 +13,34 @@ import (
 // A job is checkpointed before and after each operation with side effects.
 // A worker that encounters an in-flight marker on recovery must not replay it.
 type persistentWork struct {
-	ResponseID string           `json:"response_id,omitempty"`
-	Phase      string           `json:"phase"`
-	Deadline   time.Time        `json:"deadline"`
-	Calls      []persistentCall `json:"calls,omitempty"`
-	SeenCalls  []string         `json:"seen_calls,omitempty"`
-	ToolCount  int              `json:"tool_count,omitempty"`
-	Result     string           `json:"result,omitempty"`
+	ResponseID string             `json:"response_id,omitempty"`
+	Phase      string             `json:"phase"`
+	Deadline   time.Time          `json:"deadline"`
+	Calls      []persistentCall   `json:"calls,omitempty"`
+	SeenCalls  []string           `json:"seen_calls,omitempty"`
+	ToolCount  int                `json:"tool_count,omitempty"`
+	Result     string             `json:"result,omitempty"`
+	Progress   persistentProgress `json:"progress,omitzero"`
 }
 
 type persistentCall struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Arguments string `json:"arguments,omitempty"`
-	Result    string `json:"result,omitempty"`
-	Recorded  bool   `json:"recorded,omitempty"`
+	ID            string                   `json:"id"`
+	Name          string                   `json:"name"`
+	Arguments     string                   `json:"arguments,omitempty"`
+	Result        string                   `json:"result,omitempty"`
+	Recorded      bool                     `json:"recorded,omitempty"`
+	ProgressSteps []persistentProgressStep `json:"progress_steps,omitempty"`
 }
 
 type persistentWorker struct {
-	request      func(context.Context, string, []byte) (persistentResponse, error)
-	checkpoint   func(persistentWork) error
-	handler      func(string, context.Context) (ToolHandler, bool)
-	tools        []codexTool
-	instructions string
-	limit        int
-	now          func() time.Time
+	request        func(context.Context, string, []byte) (persistentResponse, error)
+	checkpoint     func(persistentWork) error
+	handler        func(string, context.Context) (ToolHandler, bool)
+	tools          []codexTool
+	instructions   string
+	redactProgress func(string) string
+	limit          int
+	now            func() time.Time
 }
 
 // advance performs one durable transition. The caller schedules further polls;
@@ -89,6 +93,22 @@ func (w persistentWorker) advance(ctx context.Context, job persistentWork, task 
 			}
 			if job.ToolCount >= w.limit {
 				return job, errors.New("persistent run exhausted its tool call budget")
+			}
+			if call.Name == persistentProgressTool {
+				// No external action: save the checklist and the call acknowledgment
+				// together. Recovery sees either both or neither.
+				next := job
+				next.Calls = slices.Clone(job.Calls)
+				next.ToolCount++
+				result := "Provide 1 to 6 short steps using done, in_progress, blocked, or next. The checklist was not changed."
+				if len(call.ProgressSteps) > 0 {
+					if !slices.Equal(call.ProgressSteps, job.Progress.Steps) {
+						next.Progress = persistentProgress{UpdatedAt: w.now().UTC(), Steps: call.ProgressSteps}
+					}
+					result = "Background checklist recorded."
+				}
+				next.Calls[i] = persistentCall{ID: call.ID, Name: call.Name, Result: result, Recorded: true}
+				return save(next)
 			}
 			job.Calls = append([]persistentCall(nil), job.Calls...)
 			job.ToolCount++
@@ -168,6 +188,12 @@ func (w persistentWorker) advance(ctx context.Context, job persistentWork, task 
 				return job, errors.New("persistent response exceeds remaining tool budget")
 			}
 			job.Phase = "tools"
+			for i, call := range calls {
+				if call.Name == persistentProgressTool {
+					calls[i].ProgressSteps = parsePersistentProgress(call.Arguments, w.redactProgress)
+					calls[i].Arguments = ""
+				}
+			}
 			job.Calls = calls
 			for _, call := range calls {
 				job.SeenCalls = append(job.SeenCalls, call.ID)
@@ -206,15 +232,22 @@ func persistentCompletedOutput(output []json.RawMessage) ([]persistentCall, stri
 		case "message":
 			text.WriteString(outputItemText(item.codexOutputItem))
 		case "function_call":
-			call, err := codexFunctionCallFromItem(item.codexOutputItem)
-			if err != nil {
-				return nil, "", time.Time{}, err
+			call := persistentCall{ID: strings.TrimSpace(item.CallID), Name: strings.TrimSpace(item.Name)}
+			if call.Name == persistentProgressTool && call.ID != "" {
+				// The worker will acknowledge invalid progress input without failing the task.
+				call.Arguments, _ = codexArgumentsString(item.Arguments)
+			} else {
+				validated, err := codexFunctionCallFromItem(item.codexOutputItem)
+				if err != nil {
+					return nil, "", time.Time{}, err
+				}
+				call.Arguments = validated.Arguments
 			}
-			if seen[call.CallID] {
+			if seen[call.ID] {
 				return nil, "", time.Time{}, errors.New("duplicate persistent function call ID")
 			}
-			seen[call.CallID] = true
-			calls = append(calls, persistentCall{ID: call.CallID, Name: call.Name, Arguments: call.Arguments})
+			seen[call.ID] = true
+			calls = append(calls, call)
 		case "reasoning_deadline":
 			cutoff, err := time.Parse(time.RFC3339Nano, item.Deadline)
 			if err != nil {
