@@ -17,7 +17,6 @@ const persistentRunInstructions = "Do not create or change schedules, start anot
 
 var (
 	persistentResponseID           = regexp.MustCompile(`^resp_[a-zA-Z0-9_-]{1,200}$`)
-	errPersistentModelRequired     = errors.New("persistent reasoning requires " + persistentReasoningModel)
 	errPersistentAPIKeyUnavailable = errors.New("OpenAI API key is unavailable")
 )
 
@@ -30,10 +29,7 @@ type persistentResponse struct {
 	} `json:"incomplete_details"`
 }
 
-func persistentEligibility(model string, credential Credential) error {
-	if model != persistentReasoningModel {
-		return errPersistentModelRequired
-	}
+func validatePersistentCredential(credential Credential) error {
 	if !credential.apiKeyMode || credential.claudeMode {
 		return errors.New("persistent reasoning is not verified for the selected authentication path")
 	}
@@ -98,8 +94,8 @@ func persistentToolAllowed(name string) bool {
 // requestPersistentResponse makes one bounded request. In particular a POST is
 // never retried: the provider may have accepted it even if no ID reached us.
 // A direct RoundTrip also prevents following redirects with an API key.
-func requestPersistentResponse(ctx context.Context, transport http.RoundTripper, credential Credential, model, pollID string, payload []byte) (persistentResponse, error) {
-	if err := persistentEligibility(model, credential); err != nil {
+func requestPersistentResponse(ctx context.Context, transport http.RoundTripper, credential Credential, pollID string, payload []byte) (persistentResponse, error) {
+	if err := validatePersistentCredential(credential); err != nil {
 		return persistentResponse{}, err
 	}
 	method, endpoint := http.MethodPost, openAIAPIURL

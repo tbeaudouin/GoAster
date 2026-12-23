@@ -48,15 +48,15 @@ type persistentProposal struct {
 
 // RegisterPersistentRuns returns the transport-only command handler and starts
 // recovery. Only authenticated Telegram request metadata may reach the handler.
-func RegisterPersistentRuns(ctx context.Context, provider ToolRegistrar, registry ModelRegistry, owner func() (int64, error)) (func(context.Context, string) string, func(), error) {
+func RegisterPersistentRuns(ctx context.Context, provider ToolRegistrar, owner func() (int64, error)) (func(context.Context, string) string, func(), error) {
 	directory, err := artefacts.EnsureRuntimeDirectory("runtime", "persistent-reasoning")
 	if err != nil {
 		return nil, nil, err
 	}
-	return registerPersistentRuns(ctx, provider, registry.Current, owner, directory, persistentEnvironment, nil)
+	return registerPersistentRuns(ctx, provider, owner, directory, persistentEnvironment, nil)
 }
 
-func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, current func(int64) (ModelState, error), owner func() (int64, error), directory string, environment func() (map[string]string, error), transport http.RoundTripper) (func(context.Context, string) string, func(), error) {
+func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, owner func() (int64, error), directory string, environment func() (map[string]string, error), transport http.RoundTripper) (func(context.Context, string) string, func(), error) {
 	registrar, ok := provider.(interface {
 		persistentTools(context.Context) []codexTool
 		persistentHandler(string, context.Context) (ToolHandler, bool)
@@ -82,19 +82,12 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, current
 		}
 		return id == origin.UserID
 	}
-	selection := func(chatID int64) error {
-		state, err := current(chatID)
-		if err != nil {
-			return fmt.Errorf("check selected model: %w", err)
-		}
-		if state.Selection.ID != persistentReasoningModel {
-			return errPersistentModelRequired
-		}
+	checkAPIKey := func() error {
 		values, err := environment()
 		if err != nil {
 			return fmt.Errorf("load protected authentication settings: %w", err)
 		}
-		return persistentEligibility(state.Selection.ID, persistentAPIKey(values))
+		return validatePersistentCredential(persistentAPIKey(values))
 	}
 	launch := func(job persistentJob) {
 		// Called with mu held; no model traffic or tools run on the chat handler.
@@ -149,12 +142,6 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, current
 					fail(err, job.Work.Phase)
 					return
 				}
-				if job.Work.Phase == "ready" {
-					if err := selection(job.Origin.ChatID); err != nil {
-						fail(err, job.Work.Phase)
-						return
-					}
-				}
 				if !authorized(job.Origin) {
 					fail(errors.New("original requester no longer authorized"), job.Work.Phase)
 					return
@@ -165,7 +152,7 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, current
 					return
 				}
 				credential := persistentAPIKey(values)
-				if err := persistentEligibility(persistentReasoningModel, credential); err != nil {
+				if err := validatePersistentCredential(credential); err != nil {
 					fail(err, job.Work.Phase)
 					return
 				}
@@ -182,7 +169,7 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, current
 				}
 				worker := persistentWorker{checkpoint: checkpoint, handler: registrar.persistentHandler, tools: registrar.persistentTools(callCtx), instructions: instructions, limit: limit, now: time.Now,
 					request: func(requestCtx context.Context, id string, payload []byte) (persistentResponse, error) {
-						return requestPersistentResponse(requestCtx, transport, credential, persistentReasoningModel, id, payload)
+						return requestPersistentResponse(requestCtx, transport, credential, id, payload)
 					}}
 				next, err := worker.advance(callCtx, job.Work, job.Task)
 				job.Work = next
@@ -217,7 +204,7 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, current
 		if request.Task == "" || len(request.Task) > 2400 {
 			return "Provide a task between 1 and 2,400 bytes.", nil
 		}
-		if err := selection(origin.ChatID); err != nil {
+		if err := checkAPIKey(); err != nil {
 			return persistentEligibilityReply(err), nil
 		}
 		mu.Lock()
@@ -265,7 +252,7 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, current
 	}
 	if err := provider.RegisterTool(Tool{
 		Name:        persistentReadinessTool,
-		Description: "Before proposing a requested persistent background run, check the selected Astra model and whether an OpenAI API key is configured. This check is local only: it does not expose credentials, call OpenAI, or propose or start a run.",
+		Description: "Before proposing a requested persistent background run, check whether an OpenAI API key is configured. Background runs always use the pinned Astra model, independent of chat selection. This check is local only: it does not expose credentials, call OpenAI, or propose or start a run.",
 		Parameters:  map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
 		Handler: func(ctx context.Context, args string) (string, error) {
 			origin := persistentRequester(ctx)
@@ -276,10 +263,10 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, current
 			if json.Unmarshal([]byte(args), &request) != nil || request == nil || len(request) != 0 {
 				return "Use an empty JSON object to check background readiness.", nil
 			}
-			if err := selection(origin.ChatID); err != nil {
+			if err := checkAPIKey(); err != nil {
 				return persistentEligibilityReply(err), nil
 			}
-			return "Ready to propose: Astra is selected and an OpenAI API key is configured. Confirmed runs use separately billed API usage; regular chat authentication is unchanged.", nil
+			return "Ready to propose: an OpenAI API key is configured and background runs use " + persistentReasoningModel + " regardless of chat model. Confirmed runs use separately billed API usage; regular chat authentication is unchanged.", nil
 		},
 	}); err != nil {
 		stop()
@@ -355,7 +342,7 @@ func registerPersistentRuns(ctx context.Context, provider ToolRegistrar, current
 		if len(active) >= 4 {
 			return "Background capacity is full. Request a new proposal later."
 		}
-		if err := selection(origin.ChatID); err != nil {
+		if err := checkAPIKey(); err != nil {
 			return persistentEligibilityReply(err) + " Request a new proposal after resolving this."
 		}
 		p.job.Work = persistentWork{Phase: "ready", Deadline: time.Now().Add(24 * time.Hour)}
@@ -402,8 +389,6 @@ func persistentAPIKey(values map[string]string) Credential {
 
 func persistentEligibilityReply(err error) string {
 	switch {
-	case errors.Is(err, errPersistentModelRequired):
-		return "Persistent reasoning requires Astra (" + persistentReasoningModel + "). Select it first."
 	case errors.Is(err, errPersistentAPIKeyUnavailable):
 		return "Persistent reasoning needs OPENAI_API_KEY. Add or correct it through private /env; you do not need to switch chat login modes."
 	default:

@@ -544,7 +544,7 @@ func serve(store chat.CredentialStore) (serveErr error) {
 			serveErr = errors.Join(serveErr, err)
 		}
 	}()
-	persistentCommand, stopPersistent, err := chat.RegisterPersistentRuns(ctx, provider, setup.registry, telegram.MigrationRecipient)
+	persistentCommand, stopPersistent, err := chat.RegisterPersistentRuns(ctx, provider, telegram.MigrationRecipient)
 	if err != nil {
 		return fmt.Errorf("initialize persistent reasoning: %w", err)
 	}

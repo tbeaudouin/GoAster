@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -18,7 +19,7 @@ import (
 func TestPersistentRunConfirmationScopeAndOneUse(t *testing.T) {
 	directory := t.TempDir()
 	provider := NewCodexProvider(CredentialStore{})
-	model, mode, key := persistentReasoningModel, localenv.OpenAIAPIKeyMode, "offline-key"
+	mode, key := "subscription", "offline-key"
 	contacted := make(chan string, 4)
 	endpoint := errorLoggingRoundTripper(func(req *http.Request) (*http.Response, error) {
 		if req.URL.String() != openAIAPIURL || req.Header.Get("Authorization") != "Bearer offline-key" {
@@ -31,7 +32,7 @@ func TestPersistentRunConfirmationScopeAndOneUse(t *testing.T) {
 		contacted <- string(body)
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":"resp_one","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"known result"}]}]}`))}, nil
 	})
-	command, stop, err := registerPersistentRuns(context.Background(), provider, func(int64) (ModelState, error) { return ModelState{Selection: ModelSelection{ID: model}}, nil }, func() (int64, error) { return 9, nil }, directory, func() (map[string]string, error) {
+	command, stop, err := registerPersistentRuns(context.Background(), provider, func() (int64, error) { return 9, nil }, directory, func() (map[string]string, error) {
 		return map[string]string{localenv.OpenAIModeName: mode, localenv.OpenAIKeyName: key}, nil
 	}, endpoint)
 	if err != nil {
@@ -55,7 +56,7 @@ func TestPersistentRunConfirmationScopeAndOneUse(t *testing.T) {
 		const prefix = "/background confirm "
 		_, tail, ok := strings.Cut(reply, prefix)
 		id, _, _ := strings.Cut(tail, "\n")
-		if !ok || !persistentJobID.MatchString(id) || !strings.Contains(reply, "specific offline task") || !strings.Contains(reply, "billed separately") || strings.Contains(reply, key) {
+		if !ok || !persistentJobID.MatchString(id) || !strings.Contains(reply, "specific offline task") || !strings.Contains(reply, "billed separately") || !strings.Contains(reply, "Model: gpt-6.3-astra") || strings.Contains(reply, key) {
 			t.Fatal("missing exact confirmation preview")
 		}
 		return id
@@ -71,13 +72,6 @@ func TestPersistentRunConfirmationScopeAndOneUse(t *testing.T) {
 		t.Fatal("declined proposal accepted")
 	}
 	id = proposal()
-	model = "different-model"
-	if strings.Contains(command(origin, "/background confirm "+id), "run started") {
-		t.Fatal("changed model approved")
-	}
-	model = persistentReasoningModel
-	id = proposal()
-	mode = "subscription"
 	key = ""
 	if reply := command(origin, "/background confirm "+id); !strings.Contains(reply, "private /env") || strings.Contains(reply, "run started") {
 		t.Fatal("confirmation did not reject a removed key")
@@ -104,6 +98,10 @@ func TestPersistentRunConfirmationScopeAndOneUse(t *testing.T) {
 	}
 	select {
 	case payload := <-contacted:
+		var submitted struct{ Model string }
+		if err := json.Unmarshal([]byte(payload), &submitted); err != nil || submitted.Model != "gpt-6.3-astra" {
+			t.Fatal("background submission did not use the pinned Astra model")
+		}
 		if !strings.Contains(payload, "specific offline task") {
 			t.Fatal("wrong submitted task")
 		}
@@ -126,16 +124,14 @@ func TestPersistentRunConfirmationScopeAndOneUse(t *testing.T) {
 
 func TestPersistentReadinessIsLocalRedactedAndShared(t *testing.T) {
 	provider := NewCodexProvider(CredentialStore{})
-	model, key := persistentReasoningModel, "offline-secret-value"
+	key := "offline-secret-value"
 	var environmentErr error
 	reads := 0
 	endpoint := errorLoggingRoundTripper(func(req *http.Request) (*http.Response, error) {
 		t.Error("readiness unexpectedly contacted the provider")
 		return nil, errors.New("unexpected provider call")
 	})
-	_, stop, err := registerPersistentRuns(context.Background(), provider, func(int64) (ModelState, error) {
-		return ModelState{Selection: ModelSelection{ID: model}}, nil
-	}, func() (int64, error) { return 9, nil }, t.TempDir(), func() (map[string]string, error) {
+	_, stop, err := registerPersistentRuns(context.Background(), provider, func() (int64, error) { return 9, nil }, t.TempDir(), func() (map[string]string, error) {
 		reads++
 		return map[string]string{localenv.OpenAIModeName: "subscription", localenv.OpenAIKeyName: key}, environmentErr
 	}, endpoint)
@@ -157,13 +153,11 @@ func TestPersistentReadinessIsLocalRedactedAndShared(t *testing.T) {
 	}
 	check(context.Background(), `{}`, "paired Telegram requester")
 	check(origin, `null`, "empty JSON object")
-	model = "other"
-	check(origin, `{}`, "requires Astra")
 	if reads != 0 {
-		t.Fatal("ineligible readiness read protected settings")
+		t.Fatal("unauthorized or malformed readiness read protected settings")
 	}
-	model = persistentReasoningModel
 	check(origin, `{}`, "Ready to propose")
+	check(origin, `{}`, "gpt-6.3-astra regardless of chat model")
 	for _, invalid := range []string{"", "offline-secret-value invalid", "offline-secret-value\x00", "offline-secret-valueé"} {
 		key = invalid
 		check(origin, `{}`, "private /env")

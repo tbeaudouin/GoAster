@@ -68,14 +68,11 @@ func TestPersistentCredentialAndRequests(t *testing.T) {
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(reply))}, nil
 	})
 	for _, cred := range []Credential{{AccessToken: "offline-subscription"}, {apiKeyMode: true, claudeMode: true, AccessToken: "offline-claude"}, {apiKeyMode: true}} {
-		if _, err := requestPersistentResponse(context.Background(), transport, cred, persistentReasoningModel, "", []byte(`{}`)); err == nil {
+		if _, err := requestPersistentResponse(context.Background(), transport, cred, "", []byte(`{}`)); err == nil {
 			t.Fatal("unsupported authentication accepted")
 		}
 	}
-	if _, err := requestPersistentResponse(context.Background(), transport, key, "other-model", "", []byte(`{}`)); err == nil {
-		t.Fatal("unsupported model accepted")
-	}
-	if _, err := requestPersistentResponse(context.Background(), transport, key, persistentReasoningModel, "resp_1/other", nil); err == nil {
+	if _, err := requestPersistentResponse(context.Background(), transport, key, "resp_1/other", nil); err == nil {
 		t.Fatal("unsafe poll ID accepted")
 	}
 	if calls != 0 {
@@ -83,32 +80,32 @@ func TestPersistentCredentialAndRequests(t *testing.T) {
 	}
 	method, endpoint = http.MethodPost, openAIAPIURL
 	reply = `{"id":"resp_one","status":"queued"}`
-	got, err := requestPersistentResponse(context.Background(), transport, key, persistentReasoningModel, "", []byte(`{}`))
+	got, err := requestPersistentResponse(context.Background(), transport, key, "", []byte(`{}`))
 	if err != nil || got.Status != "queued" {
 		t.Fatalf("submit failed: %v", err)
 	}
 	method, endpoint = http.MethodGet, openAIAPIURL+"/resp_one"
 	for _, state := range []string{"in_progress", "completed", "failed", "cancelled", "incomplete"} {
 		reply = `{"id":"resp_one","status":"` + state + `","incomplete_details":{"reason":"reasoning_deadline_exceeded"}}`
-		got, err = requestPersistentResponse(context.Background(), transport, key, persistentReasoningModel, "resp_one", nil)
+		got, err = requestPersistentResponse(context.Background(), transport, key, "resp_one", nil)
 		if err != nil || got.Status != state || state == "incomplete" && got.Incomplete.Reason != "reasoning_deadline_exceeded" {
 			t.Fatalf("unexpected poll result for %s: %v", state, err)
 		}
 	}
 	reply = `{"id":"resp_different","status":"completed"}`
-	if _, err = requestPersistentResponse(context.Background(), transport, key, persistentReasoningModel, "resp_one", nil); err == nil {
+	if _, err = requestPersistentResponse(context.Background(), transport, key, "resp_one", nil); err == nil {
 		t.Fatal("accepted mismatched poll result")
 	}
 	method, endpoint = http.MethodPost, openAIAPIURL
 	transportErr = errors.New("offline transport error")
 	before := calls
-	if _, err = requestPersistentResponse(context.Background(), transport, key, persistentReasoningModel, "", []byte(`{}`)); !errors.Is(err, transportErr) || calls != before+1 {
+	if _, err = requestPersistentResponse(context.Background(), transport, key, "", []byte(`{}`)); !errors.Is(err, transportErr) || calls != before+1 {
 		t.Fatal("transport failure lost or replayed")
 	}
 	transportErr = nil
 	status = http.StatusTemporaryRedirect
 	before = calls
-	if _, err = requestPersistentResponse(context.Background(), transport, key, persistentReasoningModel, "", []byte(`{}`)); err == nil || calls != before+1 {
+	if _, err = requestPersistentResponse(context.Background(), transport, key, "", []byte(`{}`)); err == nil || calls != before+1 {
 		t.Fatal("redirect accepted or followed")
 	}
 }
