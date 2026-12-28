@@ -1,2 +1,2 @@
 name: goaster-import-memory
-description: Replace this GoAster agent's artefacts with a validated ZIP exported from the user's old agent.
+description: Replace GoAster artefacts from a validated single ZIP or complete set of numbered ZIP parts.

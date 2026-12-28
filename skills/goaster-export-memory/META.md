@@ -1,2 +1,2 @@
 name: goaster-export-memory
-description: Export the user's GoAster artefacts as a private ZIP for import into another agent.
+description: Export GoAster artefacts privately as one ZIP or validated numbered ZIP parts under 20 MB.
