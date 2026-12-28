@@ -30,8 +30,8 @@ import (
 	"goaster/internal/controltransport"
 	"goaster/internal/diagnostics"
 	"goaster/internal/localenv"
+	"goaster/internal/mcpclient"
 	"goaster/internal/migration"
-	"goaster/internal/qstash"
 	"goaster/internal/scheduler"
 	"goaster/internal/telegram"
 )
@@ -126,13 +126,17 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) == 2 && os.Args[1] == "qstash-login" {
+	if len(os.Args) > 1 && os.Args[1] == "mcp-login" {
+		if len(os.Args) != 3 {
+			fmt.Fprintln(os.Stderr, "usage: goaster-agent mcp-login SERVER_ALIAS")
+			os.Exit(1)
+		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		err := runQStashLogin(ctx, os.Stdout)
+		err := runMCPLogin(ctx, os.Args[2], os.Stdout)
 		stop()
 		if err != nil {
-			qstash.LogFailure("qstash.login", err)
-			fmt.Fprintln(os.Stderr, "agent: Upstash sign-in did not complete")
+			mcpclient.LogFailure("mcp.login", err)
+			fmt.Fprintln(os.Stderr, "agent: MCP sign-in did not complete")
 			os.Exit(1)
 		}
 		return
@@ -249,7 +253,7 @@ func run(ctx context.Context, args []string, output io.Writer, auth *chat.OpenAI
 		return probeAgent(ctx, args[0], output)
 	}
 	if len(args) != 0 {
-		return fmt.Errorf("invalid invocation; use goaster-agent, login, prompt, test-prompt, test-model, live, health, or qstash-login")
+		return fmt.Errorf("invalid invocation; use goaster-agent, login, prompt, test-prompt, test-model, live, health, or mcp-login SERVER_ALIAS")
 	}
 	return start(auth.Store)
 }
@@ -423,8 +427,8 @@ func newAgentProvider(store chat.CredentialStore) (*chat.CodexProvider, command.
 		closeErr := backgroundManager.Close()
 		return nil, command.BackgroundCommandManager{}, errors.Join(fmt.Errorf("register send_file tool: %w", err), closeErr)
 	}
-	if err := chat.RegisterQStashTool(provider, telegram.MigrationRecipient, qstash.NewLister(filepath.Dir(filepath.Dir(store.Path)))); err != nil {
-		return nil, command.BackgroundCommandManager{}, errors.Join(fmt.Errorf("register QStash tool: %w", err), backgroundManager.Close())
+	if err := chat.RegisterMCPTool(provider, telegram.MigrationRecipient, mcpclient.NewCaller(filepath.Dir(filepath.Dir(store.Path)))); err != nil {
+		return nil, command.BackgroundCommandManager{}, errors.Join(fmt.Errorf("register MCP tool: %w", err), backgroundManager.Close())
 	}
 	return provider, backgroundManager, nil
 }

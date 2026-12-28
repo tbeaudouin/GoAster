@@ -303,11 +303,11 @@ func errorRecord(operation string, err error, fields []Field, skipAttempts bool)
 			case "configuration", "provider", "response_mismatch", "output":
 				value = field.Value
 			}
-		case "qstash_stage":
+		case "mcp_stage":
 			switch field.Value {
 			case "load_credentials", "decode_credentials", "refresh_credentials", "save_credentials",
 				"oauth_setup", "oauth_challenge", "oauth_authorize", "authorization_url", "authorization_output",
-				"callback_listen", "callback_close", "mcp_connect", "list_schedules", "decode_schedules", "mcp_close":
+				"callback_listen", "callback_close", "mcp_connect", "mcp_call", "mcp_output", "mcp_close", "load_config", "decode_config":
 				value = field.Value
 			}
 		case "stage":
