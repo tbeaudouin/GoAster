@@ -2339,10 +2339,16 @@ func (p *CodexProvider) requestReply(ctx context.Context, credential Credential,
 						started()
 					}
 				}
-				toolStarted = true
-				toolStartedCount++
 				result, err = handler(ctx, call.Arguments)
-				if err != nil {
+				missing, skillNotFound := err.(missingSkill)
+				missingLookup := call.Name == loadSkillCodexTool.Name && skillNotFound
+				if !missingLookup {
+					toolStarted = true
+					toolStartedCount++
+				}
+				if missingLookup {
+					result = missing.Error()
+				} else if err != nil {
 					failure := toolHandlerError{cause: err, tool: call.Name}
 					cronErr, isCronArgument := err.(cronArgumentError)
 					correctableCron := call.Name == cronToolName && isCronArgument
@@ -2366,7 +2372,9 @@ func (p *CodexProvider) requestReply(ctx context.Context, credential Credential,
 						result = fmt.Sprintf(`{"error":"tool_handler_failed","reason":%q,"message":"A tool failed. Do not repeat the call automatically."}`, toolCauseReason(err))
 					}
 				}
-				toolCompletedCount++
+				if !missingLookup {
+					toolCompletedCount++
+				}
 				if call.Name == migrationToolName {
 					if observer := migrationDiagnosticObserver(ctx); observer != nil {
 						if err := observer(result); err != nil {

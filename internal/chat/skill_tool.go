@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -130,12 +131,20 @@ func parseLoadSkillArguments(arguments string) (string, error) {
 	return name, nil
 }
 
+// missingSkill is a lookup result, not a loaded workflow or a handler failure.
+type missingSkill string
+
+func (name missingSkill) Error() string { return "Skill not found: " + string(name) }
+
 func executeLoadSkill(_ context.Context, arguments string) (string, error) {
 	name, err := parseLoadSkillArguments(arguments)
 	if err != nil {
 		return "", fmt.Errorf("skill load failed: %w; stopped the workflow", err)
 	}
 	content, err := artefacts.Load(name)
+	if errors.Is(err, artefacts.ErrSkillNotFound) {
+		return "", missingSkill(name)
+	}
 	if err != nil {
 		return "", skillRecovery(fmt.Errorf("skill load failed for %q: %w; stopped the workflow", name, err), skillResetMessage)
 	}

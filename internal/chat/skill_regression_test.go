@@ -28,6 +28,7 @@ func TestSkillHistoryRestartReloadAndErrors(t *testing.T) {
 		writeFixture(t, filepath.Join(dir, "AUTH.md"), "authentication")
 	}
 	var next, seen string
+	var removeBeforeLoad string
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req codexRequest
@@ -38,6 +39,12 @@ func TestSkillHistoryRestartReloadAndErrors(t *testing.T) {
 		seen = string(data)
 		calls++
 		if next != "" {
+			if removeBeforeLoad != "" {
+				if err := os.Remove(removeBeforeLoad); err != nil {
+					t.Error(err)
+				}
+				removeBeforeLoad = ""
+			}
 			arg := next
 			next = ""
 			encoded, _ := json.Marshal(arg)
@@ -88,17 +95,84 @@ func TestSkillHistoryRestartReloadAndErrors(t *testing.T) {
 	if !strings.Contains(seen, "FULL CONTENT skill-00") || !strings.Contains(seen, "CHANGED CONTENT") {
 		t.Fatal("reload did not preserve both versions")
 	}
-	for _, bad := range []string{`{"name":"missing"}`, `{bad`} {
-		next = bad
-		if _, err = restarted.Reply(context.Background(), "bad skill"); err == nil {
-			t.Fatal("expected skill load failure")
-		}
-		if _, err = restarted.Reply(context.Background(), "next turn"); err != nil {
-			t.Fatal(err)
-		}
+	next = `{"name":"missing"}`
+	if reply, err := restarted.Reply(context.Background(), "missing skill"); err != nil || reply != "done" {
+		t.Fatalf("missing skill aborted the turn: %q, %v", reply, err)
+	}
+	if !strings.Contains(seen, `"type":"function_call_output","call_id":"load","output":"Skill not found: missing"`) {
+		t.Fatal("missing-skill result was not sent to the model")
+	}
+	if _, err = restarted.Reply(context.Background(), "next turn"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(seen, "Skill not found: missing") {
+		t.Fatal("missing-skill result was persisted as guidance")
+	}
+	next = `{bad`
+	if _, err = restarted.Reply(context.Background(), "bad skill"); err == nil {
+		t.Fatal("expected malformed skill request to fail")
+	}
+	// An installed skill that loses a required file after discovery is not absent.
+	removeBeforeLoad = filepath.Join(root, "skill-00", "AUTH.md")
+	next = `{"name":"skill-00"}`
+	if _, err = restarted.Reply(context.Background(), "broken skill"); SkillRecoveryMessage(err) != skillResetMessage {
+		t.Fatalf("expected skill recovery for broken installation: %v", err)
 	}
 	if calls < 27 {
 		t.Fatalf("unexpected requests: %d", calls)
+	}
+}
+
+func TestMissingSkillDoesNotCreateActionUncertainty(t *testing.T) {
+	setupSkillFixture(t)
+	for _, priorAction := range []bool{false, true} {
+		t.Run(fmt.Sprintf("prior action=%t", priorAction), func(t *testing.T) {
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				if priorAction && requests == 1 {
+					writeCodexFunctionCall(t, w, "action", "shell_execute", `{}`)
+					return
+				}
+				if requests == 1 || priorAction && requests == 2 {
+					writeCodexFunctionCall(t, w, "lookup", "load_skill", `{"name":"missing"}`)
+					return
+				}
+				var req codexRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+				}
+				found := false
+				for _, item := range req.Input {
+					if item.Type == "function_call_output" && item.CallID == "lookup" {
+						found = item.Output == "Skill not found: missing"
+					}
+				}
+				if !found {
+					t.Error("continuation did not receive the missing skill result")
+				}
+				w.WriteHeader(http.StatusUnauthorized)
+			}))
+			defer server.Close()
+			provider := newShellTestProvider(t, server)
+			actions := 0
+			provider.tools.byName["shell_execute"] = func(context.Context, string) (string, error) {
+				actions++
+				return "done", nil
+			}
+			_, status, err := provider.requestReply(context.Background(), Credential{}, DefaultModel, nil, true)
+			progress, ok := ToolProgressDetails(err)
+			if err == nil || status != http.StatusUnauthorized || !ok || progress.Started != actions || progress.Completed != actions {
+				t.Fatalf("status=%d progress=%+v actions=%d err=%v", status, progress, actions, err)
+			}
+			wantActions := 0
+			if priorAction {
+				wantActions = 1
+			}
+			if actions != wantActions || requests != 2+wantActions || (ScheduledActionReviewMessage(err) != "") != priorAction {
+				t.Fatalf("requests=%d actions=%d err=%v", requests, actions, err)
+			}
+		})
 	}
 }
 
