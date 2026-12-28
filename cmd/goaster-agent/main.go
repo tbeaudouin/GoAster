@@ -31,7 +31,6 @@ import (
 	"goaster/internal/diagnostics"
 	"goaster/internal/localenv"
 	"goaster/internal/migration"
-	"goaster/internal/qstash"
 	"goaster/internal/scheduler"
 	"goaster/internal/telegram"
 )
@@ -122,17 +121,6 @@ func main() {
 		}
 		if err := provision(os.Stdin); err != nil {
 			fmt.Fprintln(os.Stderr, "agent: could not save API-key settings")
-			os.Exit(1)
-		}
-		return
-	}
-	if len(os.Args) == 2 && os.Args[1] == "qstash-login" {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		err := runQStashLogin(ctx, os.Stdout)
-		stop()
-		if err != nil {
-			qstash.LogFailure("qstash.login", err)
-			fmt.Fprintln(os.Stderr, "agent: Upstash sign-in did not complete")
 			os.Exit(1)
 		}
 		return
@@ -249,7 +237,7 @@ func run(ctx context.Context, args []string, output io.Writer, auth *chat.OpenAI
 		return probeAgent(ctx, args[0], output)
 	}
 	if len(args) != 0 {
-		return fmt.Errorf("invalid invocation; use goaster-agent, login, prompt, test-prompt, test-model, live, health, or qstash-login")
+		return fmt.Errorf("invalid invocation; use goaster-agent, login, prompt, test-prompt, test-model, live, or health")
 	}
 	return start(auth.Store)
 }
@@ -422,9 +410,6 @@ func newAgentProvider(store chat.CredentialStore) (*chat.CodexProvider, command.
 	if err := chat.RegisterSendFileTool(provider, telegram.SendFile); err != nil {
 		closeErr := backgroundManager.Close()
 		return nil, command.BackgroundCommandManager{}, errors.Join(fmt.Errorf("register send_file tool: %w", err), closeErr)
-	}
-	if err := chat.RegisterQStashTool(provider, telegram.MigrationRecipient, qstash.NewLister(filepath.Dir(filepath.Dir(store.Path)))); err != nil {
-		return nil, command.BackgroundCommandManager{}, errors.Join(fmt.Errorf("register QStash tool: %w", err), backgroundManager.Close())
 	}
 	return provider, backgroundManager, nil
 }
