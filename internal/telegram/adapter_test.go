@@ -332,14 +332,23 @@ func TestStopCancelsOnlyTheAuthorizedCurrentThread(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 
-	a.handle(context.Background(), textMessage(42, -100123, "supergroup", "/clear 1"))
+	// The default thread must not cancel a different topic's active turn.
+	a.handle(context.Background(), textMessage(42, -100123, "supergroup", "/clear"))
+	select {
+	case message := <-canceled:
+		t.Fatalf("default thread clear canceled %q", message)
+	case <-time.After(100 * time.Millisecond):
+	}
+	clear := textMessage(42, -100123, "supergroup", "/clear 1")
+	clear.MessageThreadID = second.MessageThreadID
+	a.handle(context.Background(), clear)
 	select {
 	case message := <-canceled:
 		if message != second.Text {
 			t.Fatalf("clear canceled %q", message)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("clear did not cancel the active chat turn")
+		t.Fatal("clear did not cancel the active topic turn")
 	}
 	for i := 0; i < 2; i++ {
 		select {
@@ -414,7 +423,7 @@ func TestPairCommandIsPrimaryAndRejectsInvalidPairingMessages(t *testing.T) {
 		t.Fatal("a consumed code or legacy command authorized another user")
 	}
 	a.handle(context.Background(), privateMessage(42, "/start"))
-	if len(sent) != 4 || sent[3] != "The remote agent is not ready; check the remote agent status. You can still use /m to view or select a model and /clear to clear this chat's history." {
+	if len(sent) != 4 || sent[3] != "The remote agent is not ready; check the remote agent status. You can still use /m to view or select a model and /clear to clear history for this chat or topic." {
 		t.Fatalf("normal /start did not retain paired-user behavior: %q", sent)
 	}
 }
@@ -1713,7 +1722,13 @@ func testPollingClearOrdering(t *testing.T, command string) {
 			}
 			_ = json.NewDecoder(r.Body).Decode(&p)
 			if p.Offset == 0 {
-				return response(200, `{"ok":true,"result":[{"update_id":1,"message":{"text":"first","from":{"id":42},"chat":{"id":42,"type":"private"}}},{"update_id":2,"message":{"text":"stale","from":{"id":42},"chat":{"id":42,"type":"private"}}},{"update_id":3,"message":{"text":"`+command+`","from":{"id":42},"chat":{"id":42,"type":"private"}}},{"update_id":4,"message":{"text":"new","from":{"id":42},"chat":{"id":42,"type":"private"}}}]}`), nil
+				return response(200, `{"ok":true,"result":[
+					{"update_id":1,"message":{"text":"first","message_thread_id":3,"from":{"id":42},"chat":{"id":-100,"type":"supergroup"}}},
+					{"update_id":2,"message":{"text":"stale","message_thread_id":3,"from":{"id":42},"chat":{"id":-100,"type":"supergroup"}}},
+					{"update_id":3,"message":{"text":"sibling","message_thread_id":7,"from":{"id":42},"chat":{"id":-100,"type":"supergroup"}}},
+					{"update_id":4,"message":{"text":"`+command+`","message_thread_id":3,"from":{"id":42},"chat":{"id":-100,"type":"supergroup"}}},
+					{"update_id":5,"message":{"text":"new","message_thread_id":3,"from":{"id":42},"chat":{"id":-100,"type":"supergroup"}}}
+				]}`), nil
 			}
 			<-r.Context().Done()
 			return nil, r.Context().Err()
@@ -1736,7 +1751,7 @@ func testPollingClearOrdering(t *testing.T, command string) {
 		t.Fatal("clear did not cancel first")
 	}
 	close(release)
-	for _, want := range []string{strings.Replace(command, "@ExampleBot", "", 1), "new"} {
+	for _, want := range []string{"sibling", strings.Replace(command, "@ExampleBot", "", 1), "new"} {
 		select {
 		case got := <-entered:
 			if got != want {

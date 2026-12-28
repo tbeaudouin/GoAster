@@ -22,7 +22,7 @@ type parityTransport func(*http.Request) (*http.Response, error)
 func (f parityTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestProductionScheduledToolParity(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateAgentHome(t)
 	var snapshots []map[string]map[string]any
 	dispatch := false
 	oldTransport := http.DefaultTransport
@@ -55,7 +55,7 @@ func TestProductionScheduledToolParity(t *testing.T) {
 	}
 	defer manager.Close()
 	now := time.Unix(2100000000, 0)
-	sessionFor := newAgentSessionFactory(func(int64) agentSession { return chat.NewSession(chat.Config{Model: chat.DefaultModel}, provider) })
+	sessionFor := newAgentSessionFactory(provider, agentPromptSetup{})
 	jobs, err := newCronSchedulerWithMigrationAt(sessionFor, func(scheduler.Job, string) error { return nil }, nil, func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
