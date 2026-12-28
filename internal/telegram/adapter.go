@@ -1055,7 +1055,7 @@ func (a *adapter) handle(ctx context.Context, m *message) {
 	}
 	if chat.IsModelCommand(text) {
 		if hasAttachment {
-			a.send(ctx, m.Chat.ID, "Usage: /m [MODEL_OR_ALIAS [api-billed]]")
+			a.send(ctx, m.Chat.ID, "Usage: /m [MODEL_OR_ALIAS_OR_PRESET]")
 			return
 		}
 		reply, err := a.askAgent(ctx, text, m.Chat.ID, nil, nil)

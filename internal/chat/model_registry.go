@@ -234,15 +234,6 @@ func (r ModelRegistry) PersistentOptions() ([]ModelSelection, error) {
 // Select resolves reference as an exact selection ID or alias, then atomically
 // persists the resolved selection ID for chatID. It never writes through a broken file.
 func (r ModelRegistry) Select(chatID int64, reference string) (ModelSelection, error) {
-	return r.selectModel(chatID, reference, false)
-}
-
-// SelectAPIBilled explicitly acknowledges billing. Only accept the exact preset ID.
-func (r ModelRegistry) SelectAPIBilled(chatID int64, reference string) (ModelSelection, error) {
-	return r.selectModel(chatID, reference, true)
-}
-
-func (r ModelRegistry) selectModel(chatID int64, reference string, apiBilled bool) (ModelSelection, error) {
 	r, err := r.selectedRegistry()
 	if err != nil {
 		return ModelSelection{}, err
@@ -267,14 +258,9 @@ func (r ModelRegistry) selectModel(chatID int64, reference string, apiBilled boo
 		return ModelSelection{}, err
 	}
 	if model.PersistentReasoning {
-		if !apiBilled || reference != model.PresetID {
-			return model.selection(), ErrPersistentBillingAcknowledgement
-		}
 		if _, err := persistentCredential(); err != nil {
 			return ModelSelection{}, err
 		}
-	} else if apiBilled {
-		return ModelSelection{}, ErrModelNotConfigured
 	}
 	if config.Chats == nil {
 		config.Chats = make(map[string]string)

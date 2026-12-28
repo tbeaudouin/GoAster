@@ -34,18 +34,15 @@ func TestPersistentPresetBillingAndRouting(t *testing.T) {
 	if _, err := registry.Select(42, "sol"); err != nil {
 		t.Fatal(err)
 	}
-	if selected, err := registry.Select(42, "astra-pr"); !errors.Is(err, ErrPersistentBillingAcknowledgement) || !selected.PersistentReasoning {
-		t.Fatalf("unacknowledged selection: %v", err)
-	}
-	if _, err := registry.SelectAPIBilled(42, "astra-pr"); !errors.Is(err, ErrPersistentAPIKey) {
+	if _, err := registry.Select(42, "astra-pr"); !errors.Is(err, ErrPersistentAPIKey) {
 		t.Fatalf("missing key: %v", err)
 	}
 	if active, err := registry.Current(42); err != nil || active.Selection.Alias != "sol" {
 		t.Fatalf("preexisting selection changed: %+v %v", active, err)
 	}
 	savePersistentTestEnvironment(t, map[string]string{localenv.OpenAIKeyName: "offline-persistent-key"})
-	if _, err := registry.SelectAPIBilled(42, "astra-pr"); err != nil {
-		t.Fatal(err)
+	if selection, err := registry.Select(42, "astra-pr"); err != nil || !selection.PersistentReasoning || selection.PresetID != "astra-pr" {
+		t.Fatalf("persistent preset selection: %+v, %v", selection, err)
 	}
 	if active, err := registry.Current(43); err != nil || active.Selection.ID != DefaultModel || active.Selection.PersistentReasoning {
 		t.Fatalf("another chat changed: %+v %v", active, err)

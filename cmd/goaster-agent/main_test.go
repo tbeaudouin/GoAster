@@ -1301,13 +1301,43 @@ func TestAgentModelCommandResolvesAliasPersistsChatSelectionAndSkipsAuth(t *test
 	for message, want := range map[string]string{
 		"/m gpt-5.6-luna": "Selected model: gpt-5.6-luna (luna)",
 		"/m missing":      "Model is not configured: missing",
-		"/m sol terra":    "Usage: /m [MODEL_OR_ALIAS [api-billed]]",
+		"/m sol terra":    "Usage: /m [MODEL_OR_ALIAS_OR_PRESET]",
 	} {
 		response := postChat(t, h, 101, message)
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), want) {
 			t.Errorf("response to %q = %d %q", message, response.Code, response.Body.String())
 		}
 	}
+}
+
+func TestAgentSelectsPersistentPresetWithPlainModelCommand(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	registry := chat.NewModelRegistryAt(filepath.Join(t.TempDir(), "openai-models.json"))
+	h := handlerWithMemoryAndRegistry(fakeProvider{}, nil, readyAuth, registry)
+
+	checkReply := func(message, want string) {
+		t.Helper()
+		response := postChat(t, h, 101, message)
+		var payload struct{ Reply string }
+		if err := json.Unmarshal(response.Body.Bytes(), &payload); response.Code != http.StatusOK || err != nil || !strings.Contains(payload.Reply, want) {
+			t.Fatalf("response to %q = %d %q, want %q", message, response.Code, response.Body.String(), want)
+		}
+	}
+	checkReply("/m", "Available: astra-pr (gpt-6.3-astra) — Persistent reasoning · OpenAI API billed: /m astra-pr")
+	checkReply("/m astra-pr", chat.PersistentKeyGuidance)
+	if state, err := registry.Current(101); err != nil || state.Selection.PersistentReasoning {
+		t.Fatalf("selected a paid preset without a key: %+v, %v", state, err)
+	}
+	store, err := localenv.NewStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(map[string]string{localenv.OpenAIKeyName: "offline-persistent-key"}); err != nil {
+		t.Fatal(err)
+	}
+	checkReply("/m astra-pr", "Selected model: astra-pr (gpt-6.3-astra) — Persistent reasoning · OpenAI API billed")
+	checkReply("/m", "Current model: astra-pr (gpt-6.3-astra) — Persistent reasoning · OpenAI API billed")
+	checkReply("/m terra", "Selected model: gpt-6.1-terra (terra)")
 }
 
 func TestAgentReportsModelRecoveryEventOnceAndUsesEmergencyModel(t *testing.T) {

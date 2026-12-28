@@ -1,7 +1,7 @@
 # Synchronous persistent reasoning in Telegram
 
 In an OpenAI chat, `/m` shows the current selection and lists any API-billed
-presets. Use `/m astra-pr api-billed` to select the shipped Astra preset for
+presets. Use `/m astra-pr` to select the shipped Astra preset for
 all topics in that chat. Then send messages normally. The agent completes
 reasoning and tool calls in the same interactive turn. Use `/stop` in its
 originating topic to cancel the current turn; cancellation cannot undo a
@@ -10,9 +10,10 @@ regular selection to switch back. Other chats and the instance login are unchang
 
 The preset uses `OPENAI_API_KEY` from protected settings, even when the regular
 OpenAI login is a subscription. If needed, add the key via the owner's private
-`/env` workflow. Requests are separately API billed. GoAster sends synchronous
-stored Responses and carries the latest response ID in memory only, so the
-provider can continue the reasoning across tool calls. The provider stores
+`/env` workflow. Interactive turns on any preset configured with
+`persistent_reasoning: true` are automatically billed through the OpenAI API.
+GoAster sends synchronous stored Responses and carries the latest response ID
+in memory only, so the provider can continue the reasoning across tool calls. The provider stores
 responses; this is not a stateless data path. GoAster neither polls nor resumes
 a timed-out or interrupted turn. The turn is capped at 18 minutes. Unattended
 scheduled turns do not inherit this paid preset; they use the ordinary default

@@ -21,9 +21,8 @@ const (
 )
 
 var (
-	persistentResponseID                = regexp.MustCompile(`^resp_[a-zA-Z0-9_-]{1,200}$`)
-	ErrPersistentBillingAcknowledgement = errors.New("persistent reasoning requires explicit API billing acknowledgement")
-	ErrPersistentAPIKey                 = errors.New(PersistentKeyGuidance)
+	persistentResponseID = regexp.MustCompile(`^resp_[a-zA-Z0-9_-]{1,200}$`)
+	ErrPersistentAPIKey  = errors.New(PersistentKeyGuidance)
 )
 
 type persistentTurnCredentialKey struct{}

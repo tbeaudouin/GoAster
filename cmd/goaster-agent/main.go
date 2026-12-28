@@ -1441,7 +1441,7 @@ func runtimeEnvironment() (map[string]string, error) {
 func modelCommandReply(registry chat.ModelRegistry, chatID int64, message string) string {
 	reference, ok := chat.ModelCommandArgument(message)
 	if !ok {
-		return "Usage: /m [MODEL_OR_ALIAS [api-billed]]"
+		return "Usage: /m [MODEL_OR_ALIAS_OR_PRESET]"
 	}
 	if strings.TrimSpace(reference) == "" {
 		state, err := registry.Current(chatID)
@@ -1456,23 +1456,14 @@ func modelCommandReply(registry chat.ModelRegistry, chatID int64, message string
 			return result
 		}
 		for _, option := range options {
-			result += "\n" + formatModelSelection("Available", option) + ": /m " + option.PresetID + " api-billed"
+			result += "\n" + formatModelSelection("Available", option) + ": /m " + option.PresetID
 		}
 		return result
 	}
-	args := strings.Fields(reference)
-	var selection chat.ModelSelection
-	var err error
-	if len(args) == 1 {
-		selection, err = registry.Select(chatID, args[0])
-	} else if len(args) == 2 && args[1] == "api-billed" {
-		selection, err = registry.SelectAPIBilled(chatID, args[0])
-	} else {
-		return "Usage: /m [MODEL_OR_ALIAS [api-billed]]"
+	if len(strings.Fields(reference)) != 1 {
+		return "Usage: /m [MODEL_OR_ALIAS_OR_PRESET]"
 	}
-	if errors.Is(err, chat.ErrPersistentBillingAcknowledgement) {
-		return formatModelSelection("Available", selection) + ". Applies to all topics in this chat. To select, send /m " + selection.PresetID + " api-billed."
-	}
+	selection, err := registry.Select(chatID, reference)
 	if err != nil {
 		diagnostics.Error("agent.model.select", err, diagnostics.Field{Key: "model", Value: reference})
 		if errors.Is(err, chat.ErrPersistentAPIKey) {

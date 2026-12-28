@@ -91,10 +91,10 @@ var catalog = []Command{
 	},
 	{
 		Name:            "m",
-		Usage:           "/m [MODEL_OR_ALIAS [api-billed]]",
+		Usage:           "/m [MODEL_OR_ALIAS_OR_PRESET]",
 		HelpDescription: "Show or select this chat's model.",
 		MenuDescription: "Show or select this chat's model",
-		Access:          "Paired account only, in a private chat, group, or supergroup. Use /m to view the current model and any API-billed presets. Use /m MODEL_OR_ALIAS to select a regular model, or /m PRESET_ID api-billed to select a paid preset for all topics in the chat. No attachments.",
+		Access:          "Paired account only, in a private chat, group, or supergroup. Use /m to view the current model and any persistent reasoning presets. Use /m MODEL_OR_ALIAS_OR_PRESET to select a model for all topics in the chat. Interactive turns on a persistent reasoning preset are automatically billed through the OpenAI API. No attachments.",
 	},
 	{
 		Name:            "env",
