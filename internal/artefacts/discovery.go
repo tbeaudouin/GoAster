@@ -81,8 +81,11 @@ func discoverAt(root string) (string, error) {
 	return strings.Join(descriptions, "\n\n"), nil
 }
 
+// ErrSkillNotFound indicates that a valid skill name is not installed.
+var ErrSkillNotFound = errors.New("skill not found")
+
 // Load returns the authentication guidance, any legacy authorization guidance,
-// and workflow for a skill.
+// and workflow for a skill. It returns ErrSkillNotFound if the skill is not installed.
 func Load(name string) (string, error) {
 	root, err := Root()
 	if err != nil {
@@ -98,8 +101,14 @@ func loadAt(root, name string) (string, error) {
 	base := filepath.Join(root, "skills")
 	for _, dir := range []string{root, base, filepath.Join(base, name)} {
 		info, err := os.Lstat(dir)
-		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("skill directory is unavailable or not a real directory: %s", dir)
+		if errors.Is(err, os.ErrNotExist) {
+			return "", ErrSkillNotFound
+		}
+		if err != nil {
+			return "", fmt.Errorf("inspect skill directory: %w", err)
+		}
+		if !info.IsDir() {
+			return "", fmt.Errorf("skill directory is not a real directory: %s", dir)
 		}
 	}
 	metadata, err := readSkillFile(filepath.Join(base, name, "META.md"), metadataLimit)
