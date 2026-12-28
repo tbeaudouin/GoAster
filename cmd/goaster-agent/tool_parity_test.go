@@ -90,6 +90,9 @@ func TestProductionScheduledToolParity(t *testing.T) {
 		t.Fatal("synthetic present before registration")
 	}
 	normal, scheduled := snapshots[1], snapshots[3]
+	if _, ok := normal["qstash_list_schedules"]; !ok {
+		t.Fatal("normal QStash tool missing")
+	}
 	if _, ok := normal["cron_disable_self"]; ok {
 		t.Fatal("self disable exposed normally")
 	}
