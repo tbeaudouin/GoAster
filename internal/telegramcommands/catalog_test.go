@@ -20,7 +20,7 @@ func TestDispatchResolvesSupportedCommands(t *testing.T) {
 			t.Errorf("Dispatch(%q) = %+v, %v; want %q", test.text, command, ok, test.name)
 		}
 	}
-	for _, text := range []string{"", "hello", "/more", "/openailogin", "/help@other_bot", "/get_env", "/get_migration", "/get" + "-" + "env"} {
+	for _, text := range []string{"", "hello", "/more", "/background status", "/openailogin", "/help@other_bot", "/get_env", "/get_migration", "/get" + "-" + "env"} {
 		if _, ok := Dispatch(text); ok {
 			t.Errorf("Dispatch(%q) unexpectedly matched", text)
 		}
@@ -51,7 +51,7 @@ func TestHelpContainsOnlyOneConciseLinePerCommand(t *testing.T) {
 }
 
 func TestMenuIncludesSupportedCommands(t *testing.T) {
-	want := []string{"help", "stop", "restart", "login", "start", "pair", "clear", "m", "background", "env", "getenv"}
+	want := []string{"help", "stop", "restart", "login", "start", "pair", "clear", "m", "env", "getenv"}
 	menu := Menu()
 	if len(menu) != len(want) {
 		t.Fatalf("menu count = %d, want %d: %#v", len(menu), len(want), menu)

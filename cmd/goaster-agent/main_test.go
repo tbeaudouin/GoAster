@@ -1271,7 +1271,7 @@ func TestAgentModelCommandResolvesAliasPersistsChatSelectionAndSkipsAuth(t *test
 	h := handlerWithMemoryAndRegistry(fakeProvider{}, nil, checkAuth, registry)
 
 	current := postChat(t, h, 101, "/m")
-	if current.Code != http.StatusOK || !strings.Contains(current.Body.String(), `"reply":"Current model: gpt-6.1-terra (terra)"`) {
+	if current.Code != http.StatusOK || !strings.Contains(current.Body.String(), `"reply":"Current model: gpt-6.1-terra (terra)\nAvailable: astra-pr`) {
 		t.Fatalf("current model response = %d %q", current.Code, current.Body.String())
 	}
 	selected := postChat(t, h, 101, "/m sol")
@@ -1279,11 +1279,11 @@ func TestAgentModelCommandResolvesAliasPersistsChatSelectionAndSkipsAuth(t *test
 		t.Fatalf("alias selection response = %d %q", selected.Code, selected.Body.String())
 	}
 	current = postChat(t, h, 101, "/m")
-	if current.Code != http.StatusOK || !strings.Contains(current.Body.String(), `"reply":"Current model: gpt-6.1-sol (sol)"`) {
+	if current.Code != http.StatusOK || !strings.Contains(current.Body.String(), `"reply":"Current model: gpt-6.1-sol (sol)\nAvailable: astra-pr`) {
 		t.Fatalf("persisted model response = %d %q", current.Code, current.Body.String())
 	}
 	other := postChat(t, h, 202, "/m")
-	if other.Code != http.StatusOK || !strings.Contains(other.Body.String(), `"reply":"Current model: gpt-6.1-terra (terra)"`) {
+	if other.Code != http.StatusOK || !strings.Contains(other.Body.String(), `"reply":"Current model: gpt-6.1-terra (terra)\nAvailable: astra-pr`) {
 		t.Fatalf("other chat response = %d %q", other.Code, other.Body.String())
 	}
 
@@ -1301,7 +1301,7 @@ func TestAgentModelCommandResolvesAliasPersistsChatSelectionAndSkipsAuth(t *test
 	for message, want := range map[string]string{
 		"/m gpt-5.6-luna": "Selected model: gpt-5.6-luna (luna)",
 		"/m missing":      "Model is not configured: missing",
-		"/m sol terra":    "Usage: /m [MODEL_OR_ALIAS]",
+		"/m sol terra":    "Usage: /m [MODEL_OR_ALIAS [api-billed]]",
 	} {
 		response := postChat(t, h, 101, message)
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), want) {

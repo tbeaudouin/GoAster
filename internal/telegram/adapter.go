@@ -1055,7 +1055,7 @@ func (a *adapter) handle(ctx context.Context, m *message) {
 	}
 	if chat.IsModelCommand(text) {
 		if hasAttachment {
-			a.send(ctx, m.Chat.ID, "Usage: /m [MODEL_OR_ALIAS]")
+			a.send(ctx, m.Chat.ID, "Usage: /m [MODEL_OR_ALIAS [api-billed]]")
 			return
 		}
 		reply, err := a.askAgent(ctx, text, m.Chat.ID, nil, nil)
@@ -1072,25 +1072,6 @@ func (a *adapter) handle(ctx context.Context, m *message) {
 		a.send(ctx, m.Chat.ID, reply)
 		return
 	}
-	if chat.IsPersistentCommand(text) {
-		if hasAttachment || a.token != "" && strings.Contains(text, a.token) {
-			a.send(ctx, m.Chat.ID, "Background commands do not accept attachments or bot tokens.")
-			return
-		}
-		commandContext := context.WithValue(ctx, agentChatTypeKey{}, m.Chat.Type)
-		reply, err := askAgentWithUser(commandContext, text, m.Chat.ID, m.From.ID, nil, nil, a.agent, a.controlSecret)
-		if err == nil && ctx.Err() == nil {
-			for _, chunk := range splitTelegramMarkdown(reply, 2000) {
-				if err := a.send(ctx, m.Chat.ID, chunk); err != nil {
-					break
-				}
-			}
-		} else if ctx.Err() == nil {
-			a.send(ctx, m.Chat.ID, "Could not check the background request. Check its status before trying again.")
-		}
-		return
-	}
-
 	if strings.HasPrefix(text, "/") {
 		return
 	}
@@ -1602,6 +1583,9 @@ func askAgentWithUser(ctx context.Context, text string, chatID, userID int64, at
 			return "", telegramAgentFailure(fmt.Errorf("agent returned an invalid post-tool authentication error"), resp.Status, 0, resp.Header.Get("x-request-id"))
 		}
 		message := strings.TrimSpace(string(body))
+		if resp.Header.Get("X-GoAster-Error") == "persistent-api-key" && message == chat.PersistentKeyGuidance {
+			return "", agentModelError{message: message}
+		}
 		if resp.Header.Get("X-GoAster-Error") == "skill-recovery" && chat.IsSkillRecoveryMessage(message) {
 			return "", agentModelError{message: message}
 		}
@@ -1664,7 +1648,7 @@ func askAgentWithUser(ctx context.Context, text string, chatID, userID int64, at
 				modelError = chat.SafeModelStreamMessage(classification, reference)
 				modelErrorClassification = classification
 				modelErrorReference = reference
-			} else if chat.IsSafeModelErrorMessage(replyEvent.Error) {
+			} else if replyEvent.Error == chat.PersistentKeyGuidance || chat.IsSafeModelErrorMessage(replyEvent.Error) {
 				modelError = strings.TrimSpace(replyEvent.Error)
 			} else {
 				modelErrorClassification = "model_request_failed"

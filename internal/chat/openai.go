@@ -1541,6 +1541,9 @@ func (p *CodexProvider) mustRegisterBuiltInTool(definition codexTool, handler To
 // credential selects only the explicitly saved mode. Missing mode preserves
 // existing subscription installations; ambient environment is never consulted.
 func (p *CodexProvider) credential(ctx context.Context) (Credential, error) {
+	if credential, ok := ctx.Value(persistentTurnCredentialKey{}).(Credential); ok {
+		return credential, nil
+	}
 	store, err := localenv.NewStore()
 	if err != nil {
 		return Credential{}, err
@@ -1753,6 +1756,9 @@ func (p *CodexProvider) modelReply(ctx context.Context, model string, history []
 			}
 			if credential.claudeMode {
 				return "", authenticationRequestError{cause: fmt.Errorf("Claude API key rejected; update protected settings: %w", err)}
+			}
+			if isPersistentTurn(ctx) {
+				return "", authenticationRequestError{errors.Join(ErrPersistentAPIKey, err)}
 			}
 			if credential.apiKeyMode {
 				return "", authenticationRequestError{cause: fmt.Errorf("OpenAI API key rejected; update protected settings: %w", err)}
@@ -2211,7 +2217,13 @@ func (p *CodexProvider) requestReply(ctx context.Context, credential Credential,
 			return "", 0, err
 		}
 	}
+	var previous string
+	var nextInput []codexInputItem
+	seenResponseIDs := make(map[string]bool)
 	for {
+		if err := ctx.Err(); err != nil {
+			return "", 0, err
+		}
 		requestContext := ctx
 		if allowTools {
 			requestInstructions := instructions
@@ -2226,7 +2238,7 @@ func (p *CodexProvider) requestReply(ctx context.Context, credential Credential,
 		}
 		requestContext = withCodexToolProgress(requestContext, ToolProgress{Started: toolStartedCount, Completed: toolCompletedCount})
 		phase = "pre-stream"
-		response, status, err := p.requestCodex(requestContext, credential, model, input, allowTools && !finishing)
+		response, status, err := p.requestCodexStep(requestContext, credential, model, input, allowTools && !finishing, previous, nextInput)
 		// Keep selected image bytes only for the immediate continuation request.
 		if imageIndex >= 0 {
 			input[imageIndex].Content = input[imageIndex].Content[:1]
@@ -2243,6 +2255,12 @@ func (p *CodexProvider) requestReply(ctx context.Context, credential Credential,
 				return "", status, postToolAuthenticationError{cause: err}
 			}
 			return "", status, err
+		}
+		if response.ResponseID != "" {
+			if seenResponseIDs[response.ResponseID] {
+				return "", status, wrapProviderFailure("persistent_response", status, errors.New("provider repeated a response ID"))
+			}
+			seenResponseIDs[response.ResponseID] = true
 		}
 		phase = "post-stream"
 		if finishing {
@@ -2275,7 +2293,7 @@ func (p *CodexProvider) requestReply(ctx context.Context, credential Credential,
 		if !allowTools {
 			return "", status, localFailure{reason: "tool_free_request"}
 		}
-		if credential.claudeMode {
+		if credential.claudeMode || isPersistentTurn(ctx) {
 			// Reject repeated IDs before any handler in this batch can run.
 			used := make(map[string]bool)
 			for _, item := range input {
@@ -2285,7 +2303,7 @@ func (p *CodexProvider) requestReply(ctx context.Context, credential Credential,
 			}
 			for _, call := range response.ToolCalls {
 				if used[call.CallID] {
-					return "", status, errors.New("Claude repeated a tool call ID")
+					return "", status, errors.New("provider repeated a tool call ID")
 				}
 				used[call.CallID] = true
 				if _, ok := p.tools.handlerFor(call.Name, ctx); !ok {
@@ -2387,11 +2405,6 @@ func (p *CodexProvider) requestReply(ctx context.Context, credential Credential,
 						return "", status, localFailure{reason: "evidence_save", cause: err}
 					}
 				}
-				if call.Name == persistentStartTool && err == nil {
-					// The server-generated confirmation must reach the requester verbatim.
-					return result, status, nil
-				}
-
 				if call.Name == migrationToolName && err == nil {
 					if ctxErr := ctx.Err(); ctxErr != nil {
 						return "", status, ctxErr
@@ -2430,6 +2443,13 @@ func (p *CodexProvider) requestReply(ctx context.Context, credential Credential,
 			imageIndex = len(input)
 			input = append(input, codexInputItem{Type: "message", Role: "user", Content: []codexInputContent{{Type: "input_text", Text: retainedImageNotice}, {Type: "input_image", ImageURL: imageURL}}})
 		default:
+		}
+		if response.ResponseID != "" {
+			previous = response.ResponseID
+			nextInput = input[len(input)-len(outputItems):]
+			if imageIndex >= 0 {
+				nextInput = input[len(input)-len(outputItems)-1:]
+			}
 		}
 		finishing = requestedCalls == toolLimit || failedHandler
 		handlerFinishing = failedHandler
@@ -2579,6 +2599,10 @@ type codexRequestAttempt struct {
 }
 
 func (p *CodexProvider) requestCodex(ctx context.Context, credential Credential, model string, input []codexInputItem, allowTools bool) (codexParsedResponse, int, error) {
+	return p.requestCodexStep(ctx, credential, model, input, allowTools, "", nil)
+}
+
+func (p *CodexProvider) requestCodexStep(ctx context.Context, credential Credential, model string, input []codexInputItem, allowTools bool, previous string, nextInput []codexInputItem) (codexParsedResponse, int, error) {
 	tools := []codexTool{}
 	if allowTools {
 		tools = p.tools.definitionsFor(ctx)
@@ -2601,6 +2625,9 @@ func (p *CodexProvider) requestCodex(ctx context.Context, credential Credential,
 		if strings.TrimSpace(item.Role) == "system" {
 			return codexParsedResponse{}, 0, wrapProviderFailure("pre-stream", 0, fmt.Errorf("encode Codex request: %w", errors.New("unsupported message role")))
 		}
+	}
+	if isPersistentTurn(ctx) {
+		return p.requestPersistentTurn(ctx, credential, model, input, nextInput, tools, instructions, previous)
 	}
 	var payload []byte
 	var encodeErr error
@@ -2927,8 +2954,9 @@ type codexFunctionCall struct {
 }
 
 type codexParsedResponse struct {
-	Text      string
-	ToolCalls []codexFunctionCall
+	ResponseID string
+	Text       string
+	ToolCalls  []codexFunctionCall
 }
 
 type codexPendingFunctionCall struct {

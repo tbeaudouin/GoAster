@@ -319,6 +319,10 @@ func testConfiguredModel(ctx context.Context, id string, output io.Writer, regis
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
+	ctx, err = chat.WithPersistentModel(ctx, entry.PersistentReasoning)
+	if err != nil {
+		return writeModelTestResult(output, id, modelTestError{"provider", id, err})
+	}
 	result, err := reply(chat.WithReasoningEffort(ctx, entry.ReasoningEffort), entry.ID)
 	if err == nil {
 		err = ctx.Err()
@@ -544,13 +548,7 @@ func serve(store chat.CredentialStore) (serveErr error) {
 			serveErr = errors.Join(serveErr, err)
 		}
 	}()
-	persistentCommand, stopPersistent, err := chat.RegisterPersistentRuns(ctx, provider, telegram.MigrationRecipient)
-	if err != nil {
-		return fmt.Errorf("initialize persistent reasoning: %w", err)
-	}
-	defer stopPersistent()
-
-	server := http.Server{Handler: runtimeHandler(provider.CheckAuth, setup.registry, controlSecret, provider.LoginInstructions, sessionFor, deliveryQueue, persistentCommand, backgroundManager.List), ReadHeaderTimeout: 10 * time.Second}
+	server := http.Server{Handler: runtimeHandler(provider.CheckAuth, setup.registry, controlSecret, provider.LoginInstructions, sessionFor, deliveryQueue, backgroundManager.List), ReadHeaderTimeout: 10 * time.Second}
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
@@ -601,10 +599,10 @@ func handlerWithMemoryAndRegistryWithSecretAndRuntime(checkAuth func(context.Con
 }
 
 func handlerWithMemoryAndRegistryWithSecretAndRuntimeAndLogin(checkAuth func(context.Context) error, registry chat.ModelRegistry, controlSecret string, login func(context.Context, func(string, string) error) error, sessionFor func(int64, int64) agentSession, deliveryQueue cronDeliveryQueue, listBackground ...func(context.Context) ([]command.BackgroundSession, error)) http.Handler {
-	return runtimeHandler(checkAuth, registry, controlSecret, login, sessionFor, deliveryQueue, nil, listBackground...)
+	return runtimeHandler(checkAuth, registry, controlSecret, login, sessionFor, deliveryQueue, listBackground...)
 }
 
-func runtimeHandler(checkAuth func(context.Context) error, registry chat.ModelRegistry, controlSecret string, login func(context.Context, func(string, string) error) error, sessionFor func(int64, int64) agentSession, deliveryQueue cronDeliveryQueue, persistentCommand func(context.Context, string) string, listBackground ...func(context.Context) ([]command.BackgroundSession, error)) http.Handler {
+func runtimeHandler(checkAuth func(context.Context) error, registry chat.ModelRegistry, controlSecret string, login func(context.Context, func(string, string) error) error, sessionFor func(int64, int64) agentSession, deliveryQueue cronDeliveryQueue, listBackground ...func(context.Context) ([]command.BackgroundSession, error)) http.Handler {
 	if sessionFor == nil {
 		sessionFor = func(int64, int64) agentSession { return nil }
 	}
@@ -905,16 +903,19 @@ func runtimeHandler(checkAuth func(context.Context) error, registry chat.ModelRe
 			return
 		}
 		if !chat.IsClearCommand(request.Message) && !chat.IsModelCommand(request.Message) && !isEnvironment {
-			var authErr error
-			if checkAuth == nil {
-				authErr = errors.New("authentication checker is unavailable")
-			} else {
-				authErr = checkAuth(r.Context())
-			}
-			if authErr != nil {
-				diagnostics.Error("agent.chat.authentication", authErr, diagnostics.Field{Key: "request_reference", Value: requestReference})
-				http.Error(w, "Agent request could not be started. Request reference: "+requestReference+".", http.StatusServiceUnavailable)
-				return
+			state, _ := registry.Current(request.ChatID)
+			if !state.Selection.PersistentReasoning {
+				var authErr error
+				if checkAuth == nil {
+					authErr = errors.New("authentication checker is unavailable")
+				} else {
+					authErr = checkAuth(r.Context())
+				}
+				if authErr != nil {
+					diagnostics.Error("agent.chat.authentication", authErr, diagnostics.Field{Key: "request_reference", Value: requestReference})
+					http.Error(w, "Agent request could not be started. Request reference: "+requestReference+".", http.StatusServiceUnavailable)
+					return
+				}
 			}
 		}
 		if len(metadata) > 0 {
@@ -1156,24 +1157,6 @@ func runtimeHandler(checkAuth func(context.Context) error, registry chat.ModelRe
 			}{"final", modelCommandReply(registry, request.ChatID, request.Message)})
 			return
 		}
-		if chat.IsPersistentCommand(request.Message) {
-			reply := "Persistent background reasoning is unavailable."
-			if len(request.Attachments) != 0 {
-				reply = "Background commands do not accept attachments."
-			} else if persistentCommand != nil {
-				commandContext := chat.WithConversationType(streamContext, request.ChatType)
-				commandContext = chat.WithConversationID(commandContext, request.ChatID)
-				commandContext = chat.WithConversationThreadID(commandContext, request.ThreadID)
-				commandContext = chat.WithPersistentRequester(commandContext, request.UserID)
-				reply = persistentCommand(commandContext, request.Message)
-			}
-			emit("final", "persistent_command", struct {
-				Type  string `json:"type"`
-				Reply string `json:"reply"`
-			}{"final", reply})
-			return
-		}
-
 		observer := func(name, arguments string) {
 			if name == "send_file" {
 				arguments = ""
@@ -1208,7 +1191,6 @@ func runtimeHandler(checkAuth func(context.Context) error, registry chat.ModelRe
 		}
 		requestContext = chat.WithConversationID(requestContext, request.ChatID)
 		requestContext = chat.WithConversationThreadID(requestContext, request.ThreadID)
-		requestContext = chat.WithPersistentRequester(requestContext, request.UserID)
 		requestContext = chat.WithToolCallObserver(requestContext, observer)
 		requestContext = chat.WithRuntimeFailureOperation(requestContext, "agent.chat")
 		requestContext = chat.WithRequestReference(requestContext, requestReference)
@@ -1253,6 +1235,18 @@ func runtimeHandler(checkAuth func(context.Context) error, registry chat.ModelRe
 				}
 				w.Header().Set("X-GoAster-Error", "skill-recovery")
 				http.Error(w, message, http.StatusServiceUnavailable)
+				return
+			}
+			if errors.Is(err, chat.ErrPersistentAPIKey) {
+				if streamEmitted {
+					emit("error", "session_error", struct {
+						Type  string `json:"type"`
+						Error string `json:"error"`
+					}{"error", chat.PersistentKeyGuidance})
+				} else {
+					w.Header().Set("X-GoAster-Error", "persistent-api-key")
+					http.Error(w, chat.PersistentKeyGuidance, http.StatusServiceUnavailable)
+				}
 				return
 			}
 			if errors.Is(err, chat.ErrModelUnavailable) {
@@ -1447,7 +1441,7 @@ func runtimeEnvironment() (map[string]string, error) {
 func modelCommandReply(registry chat.ModelRegistry, chatID int64, message string) string {
 	reference, ok := chat.ModelCommandArgument(message)
 	if !ok {
-		return "Usage: /m [MODEL_OR_ALIAS]"
+		return "Usage: /m [MODEL_OR_ALIAS [api-billed]]"
 	}
 	if strings.TrimSpace(reference) == "" {
 		state, err := registry.Current(chatID)
@@ -1455,14 +1449,36 @@ func modelCommandReply(registry chat.ModelRegistry, chatID int64, message string
 			diagnostics.Error("agent.model.current", err)
 			return "Model selection could not be read."
 		}
-		return formatModelSelection("Current model", state.Selection)
+		result := formatModelSelection("Current model", state.Selection)
+		options, err := registry.PersistentOptions()
+		if err != nil {
+			diagnostics.Error("agent.model.options", err)
+			return result
+		}
+		for _, option := range options {
+			result += "\n" + formatModelSelection("Available", option) + ": /m " + option.PresetID + " api-billed"
+		}
+		return result
 	}
-	if strings.ContainsAny(reference, " \t\r\n") {
-		return "Usage: /m [MODEL_OR_ALIAS]"
+	args := strings.Fields(reference)
+	var selection chat.ModelSelection
+	var err error
+	if len(args) == 1 {
+		selection, err = registry.Select(chatID, args[0])
+	} else if len(args) == 2 && args[1] == "api-billed" {
+		selection, err = registry.SelectAPIBilled(chatID, args[0])
+	} else {
+		return "Usage: /m [MODEL_OR_ALIAS [api-billed]]"
 	}
-	selection, err := registry.Select(chatID, reference)
+	if errors.Is(err, chat.ErrPersistentBillingAcknowledgement) {
+		return formatModelSelection("Available", selection) + ". Applies to all topics in this chat. To select, send /m " + selection.PresetID + " api-billed."
+	}
 	if err != nil {
 		diagnostics.Error("agent.model.select", err, diagnostics.Field{Key: "model", Value: reference})
+		if errors.Is(err, chat.ErrPersistentAPIKey) {
+			return chat.PersistentKeyGuidance
+		}
+
 		if errors.Is(err, chat.ErrModelConfigBroken) {
 			return "Model configuration is recovering; using emergency model " + chat.EmergencyModel + "."
 		}
@@ -1476,7 +1492,11 @@ func modelCommandReply(registry chat.ModelRegistry, chatID int64, message string
 
 func formatModelSelection(prefix string, selection chat.ModelSelection) string {
 	if selection.PresetID != "" {
-		return prefix + ": " + selection.PresetID + " (" + selection.ID + ")"
+		result := prefix + ": " + selection.PresetID + " (" + selection.ID + ")"
+		if selection.PersistentReasoning {
+			result += " — Persistent reasoning · OpenAI API billed"
+		}
+		return result
 	}
 	if selection.Alias == "" {
 		return prefix + ": " + selection.ID

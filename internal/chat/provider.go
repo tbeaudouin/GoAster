@@ -771,6 +771,7 @@ type Session struct {
 	chatID                      int64
 	active                      string
 	reasoningEffort             string
+	persistentReasoning         bool
 	history                     []ChatMessage
 	summary                     string
 	migrationDiagnostics        []MigrationDiagnostic
@@ -1073,6 +1074,27 @@ func (s *Session) replyWithAttachments(ctx context.Context, message string, atta
 		return "", fatalRequestError(conversationSaveError{operation: "bound in-progress conversation", cause: errors.New("current user request cannot be represented")})
 	}
 	s.refreshModel()
+	if s.persistentReasoning {
+		if scheduled {
+			// A foreground billing choice never changes scheduled authentication or routing.
+			state, err := s.registry.Current(0)
+			if err != nil {
+				return "", errors.Join(ErrSessionBusy, err)
+			}
+			active, effort := s.active, s.reasoningEffort
+			s.active, s.reasoningEffort, s.persistentReasoning = state.Selection.ID, state.Selection.ReasoningEffort, false
+			defer func() { s.active, s.reasoningEffort, s.persistentReasoning = active, effort, true }()
+		} else {
+			credential, err := persistentCredential()
+			if err != nil {
+				return "", recoverableRequestError(err)
+			}
+			ctx = withPersistentTurnCredential(ctx, credential)
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, persistentTurnTimeout)
+			defer cancel()
+		}
+	}
 	// Build the same memory context used by the provider before calculating
 	// the budget, so instructions and restored skills have room alongside
 	// both recent history and any compaction summary.
@@ -1130,7 +1152,10 @@ func (s *Session) replyWithAttachments(ctx context.Context, message string, atta
 		provider, canSummarize := s.provider.(conversationSummarizer)
 		_, canUseHistory := s.provider.(HistoryProvider)
 		var compact string
-		if canSummarize && canUseHistory {
+		if s.persistentReasoning {
+			// Keep the paid provider chain for the actual turn, not housekeeping.
+			compact = ""
+		} else if canSummarize && canUseHistory {
 			compact, err = provider.SummarizeConversation(WithReasoningEffort(WithProviderFailureBoundary(ctx), s.reasoningEffort), s.active, summary, cloneChatMessages(candidate[:keepFrom]))
 		} else {
 			err = errors.New("provider cannot summarize conversation history")
@@ -1414,6 +1439,9 @@ func (s *Session) replyWithAttachments(ctx context.Context, message string, atta
 		return "", recoverableRequestError(err)
 	}
 
+	if s.persistentReasoning && ctx.Err() != nil {
+		return "", fatalRequestError(ctx.Err())
+	}
 	// A provider can quote the current-turn reference or image data in its
 	// answer. Do not return or retain either after this turn.
 	historyReply := reply

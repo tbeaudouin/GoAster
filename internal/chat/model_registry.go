@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,10 +38,11 @@ var (
 
 // ConfiguredModel is a provider model or a named preset for that model.
 type ConfiguredModel struct {
-	ID              string `json:"id"`
-	PresetID        string `json:"preset_id,omitempty"`
-	Alias           string `json:"alias"`
-	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	ID                  string `json:"id"`
+	PresetID            string `json:"preset_id,omitempty"`
+	Alias               string `json:"alias"`
+	ReasoningEffort     string `json:"reasoning_effort,omitempty"`
+	PersistentReasoning bool   `json:"persistent_reasoning,omitempty"`
 }
 
 // ModelConfig is the complete runtime configuration. Chat values
@@ -53,10 +55,11 @@ type ModelConfig struct {
 
 // ModelSelection is the resolved model used for one chat.
 type ModelSelection struct {
-	ID              string // Provider model ID.
-	PresetID        string
-	Alias           string
-	ReasoningEffort string
+	ID                  string // Provider model ID.
+	PresetID            string
+	Alias               string
+	ReasoningEffort     string
+	PersistentReasoning bool
 }
 
 // ModelState is the current selection and an optional one-time recovery notice.
@@ -207,9 +210,39 @@ func (r ModelRegistry) ExactConfiguredModel(id string) (ConfiguredModel, error) 
 	return ConfiguredModel{}, ErrModelNotConfigured
 }
 
+// PersistentOptions returns paid presets for the existing /m display without selecting one.
+func (r ModelRegistry) PersistentOptions() ([]ModelSelection, error) {
+	r, err := r.selectedRegistry()
+	if err != nil {
+		return nil, err
+	}
+	modelRegistryMu.Lock()
+	defer modelRegistryMu.Unlock()
+	config, _, _, err := r.loadLocked()
+	if err != nil {
+		return nil, err
+	}
+	var options []ModelSelection
+	for _, model := range config.Models {
+		if model.PersistentReasoning {
+			options = append(options, model.selection())
+		}
+	}
+	return options, nil
+}
+
 // Select resolves reference as an exact selection ID or alias, then atomically
 // persists the resolved selection ID for chatID. It never writes through a broken file.
 func (r ModelRegistry) Select(chatID int64, reference string) (ModelSelection, error) {
+	return r.selectModel(chatID, reference, false)
+}
+
+// SelectAPIBilled explicitly acknowledges billing. Only accept the exact preset ID.
+func (r ModelRegistry) SelectAPIBilled(chatID int64, reference string) (ModelSelection, error) {
+	return r.selectModel(chatID, reference, true)
+}
+
+func (r ModelRegistry) selectModel(chatID int64, reference string, apiBilled bool) (ModelSelection, error) {
 	r, err := r.selectedRegistry()
 	if err != nil {
 		return ModelSelection{}, err
@@ -232,6 +265,16 @@ func (r ModelRegistry) Select(chatID int64, reference string) (ModelSelection, e
 	model, err := resolveConfiguredModel(config, reference)
 	if err != nil {
 		return ModelSelection{}, err
+	}
+	if model.PersistentReasoning {
+		if !apiBilled || reference != model.PresetID {
+			return model.selection(), ErrPersistentBillingAcknowledgement
+		}
+		if _, err := persistentCredential(); err != nil {
+			return ModelSelection{}, err
+		}
+	} else if apiBilled {
+		return ModelSelection{}, ErrModelNotConfigured
 	}
 	if config.Chats == nil {
 		config.Chats = make(map[string]string)
@@ -439,6 +482,9 @@ func decodeProviderModelConfig(data []byte, provider string) (ModelConfig, error
 		if model.Alias != "" && !validModelName(model.Alias) {
 			return ModelConfig{}, fmt.Errorf("model %s has an invalid alias", model.ID)
 		}
+		if model.PersistentReasoning && (provider != "openai" || model.ID != persistentReasoningModel || model.PresetID == "" || model.ReasoningEffort != "") {
+			return ModelConfig{}, fmt.Errorf("model %d: persistent_reasoning requires an Astra OpenAI preset without reasoning_effort", index+1)
+		}
 		if model.ReasoningEffort != "" {
 			if provider != "openai" {
 				return ModelConfig{}, fmt.Errorf("model %d: reasoning_effort is only supported for OpenAI", index+1)
@@ -460,6 +506,9 @@ func decodeProviderModelConfig(data []byte, provider string) (ModelConfig, error
 			}
 			seenAliases[model.Alias] = true
 		}
+	}
+	if !slices.ContainsFunc(config.Models, func(m ConfiguredModel) bool { return !m.PersistentReasoning }) {
+		return ModelConfig{}, errors.New("model configuration requires a nonpersistent default")
 	}
 	for _, model := range config.Models {
 		if model.PresetID != "" && providerIDs[model.PresetID] {
@@ -499,28 +548,32 @@ func (model ConfiguredModel) selectionID() string {
 }
 
 func (model ConfiguredModel) selection() ModelSelection {
-	return ModelSelection{ID: model.ID, PresetID: model.PresetID, Alias: model.Alias, ReasoningEffort: model.ReasoningEffort}
+	return ModelSelection{ID: model.ID, PresetID: model.PresetID, Alias: model.Alias, ReasoningEffort: model.ReasoningEffort, PersistentReasoning: model.PersistentReasoning}
 }
 
 func selectionForChat(config ModelConfig, chatID int64) ModelSelection {
-	modelID := config.Models[0].selectionID()
-	for _, model := range config.Models {
-		if model.selectionID() == DefaultModel {
-			modelID = DefaultModel
-			break
-		}
-	}
 	if chatID != 0 {
-		if selected := config.Chats[strconv.FormatInt(chatID, 10)]; selected != "" {
-			modelID = selected
+		if id := config.Chats[strconv.FormatInt(chatID, 10)]; id != "" {
+			for _, model := range config.Models {
+				if model.selectionID() == id {
+					return model.selection()
+				}
+			}
 		}
 	}
+	var fallback ModelSelection
 	for _, model := range config.Models {
-		if model.selectionID() == modelID {
+		if model.PersistentReasoning {
+			continue
+		}
+		if model.selectionID() == DefaultModel {
 			return model.selection()
 		}
+		if fallback.ID == "" {
+			fallback = model.selection()
+		}
 	}
-	return config.Models[0].selection()
+	return fallback
 }
 
 func resolveConfiguredModel(config ModelConfig, reference string) (ConfiguredModel, error) {
@@ -674,8 +727,9 @@ func (s *Session) refreshModel() {
 		return
 	}
 	state, _ := s.registry.Current(s.chatID)
-	s.reasoningEffort = state.Selection.ReasoningEffort
 	if state.Selection.ID != "" {
+		s.persistentReasoning = state.Selection.PersistentReasoning
+		s.reasoningEffort = state.Selection.ReasoningEffort
 		s.active = state.Selection.ID
 	}
 	if state.RecoveryNotice == "" {

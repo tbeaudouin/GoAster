@@ -19,7 +19,6 @@ const (
 	PairCommand              = "/pair"
 	ClearCommand             = "/clear"
 	ModelCommand             = "/m"
-	BackgroundCommand        = "/background"
 	EnvironmentCommand       = "/env"
 	GetEnvironmentCommand    = "/getenv"
 	CommandReferenceToolName = "telegram_command_reference"
@@ -92,16 +91,10 @@ var catalog = []Command{
 	},
 	{
 		Name:            "m",
-		Usage:           "/m [MODEL_OR_ALIAS]",
+		Usage:           "/m [MODEL_OR_ALIAS [api-billed]]",
 		HelpDescription: "Show or select this chat's model.",
 		MenuDescription: "Show or select this chat's model",
-		Access:          "Paired account only, in a private chat, group, or supergroup. Use /m to view the current model or /m MODEL_OR_ALIAS to select one; attachments are not accepted.",
-	},
-	{
-		Name: "background", Usage: "/background confirm|decline|status|stop",
-		HelpDescription: "Confirm, decline, check status, or stop a persistent background task. No run ID is needed.",
-		MenuDescription: "Manage persistent reasoning runs",
-		Access:          "Paired account only, in the original chat and Telegram topic. No attachments.",
+		Access:          "Paired account only, in a private chat, group, or supergroup. Use /m to view the current model and any API-billed presets. Use /m MODEL_OR_ALIAS to select a regular model, or /m PRESET_ID api-billed to select a paid preset for all topics in the chat. No attachments.",
 	},
 	{
 		Name:            "env",

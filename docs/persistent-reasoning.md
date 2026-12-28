@@ -1,42 +1,39 @@
-# Persistent reasoning in Telegram
+# Synchronous persistent reasoning in Telegram
 
-Ask GoAster to run a task in the background from any chat model. Persistent runs
-always use `gpt-6.3-astra` through OpenAI's beta Responses background mode, with
-separately billed API usage. Your regular chat model is unchanged.
-GoAster uses `OPENAI_API_KEY` from its protected settings for the background
-run only, even when your regular chat uses a ChatGPT subscription. Add the key
-through private `/env`; you do not need to switch login mode. GoAster checks
-for the key locally before proposing and rechecks on confirmation. These
-checks do not validate or contact OpenAI, and do not change your chat login.
+In an OpenAI chat, `/m` shows the current selection and lists any API-billed
+presets. Use `/m astra-pr api-billed` to select the shipped Astra preset for
+all topics in that chat. Then send messages normally. The agent completes
+reasoning and tool calls in the same interactive turn. Use `/stop` in its
+originating topic to cancel the current turn; cancellation cannot undo a
+completed tool action or guarantee a billing refund. Use `/m terra` or another
+regular selection to switch back. Other chats and the instance login are unchanged.
 
-Each Telegram chat and topic can have one pending proposal or active run. Review
-the task, then send `/background confirm` in the same chat and topic within ten
-minutes. `/background decline` discards the proposal. GoAster does not submit
-work before confirmation. No command needs a run ID. Use `/background status`
-from the same account, chat, and topic to see any pending proposal, the active
-run, or the latest result. While a run is active, status shows
-its latest timestamped checklist (done, in progress, blocked, or next), or
-“No progress update yet.” The model can replace its checklist at meaningful
-checkpoints. GoAster records it when it receives the model's progress tool
-call; it cannot report what's happening during uninterrupted provider
-reasoning or an ongoing tool call. Progress updates count toward the run's
-tool budget. When the run completes, status shows the final answer instead.
-GoAster does not send an unsolicited completion message.
+The preset uses `OPENAI_API_KEY` from protected settings, even when the regular
+OpenAI login is a subscription. If needed, add the key via the owner's private
+`/env` workflow. Requests are separately API billed. GoAster sends synchronous
+stored Responses and carries the latest response ID in memory only, so the
+provider can continue the reasoning across tool calls. The provider stores
+responses; this is not a stateless data path. GoAster neither polls nor resumes
+a timed-out or interrupted turn. The turn is capped at 18 minutes. Unattended
+scheduled turns do not inherit this paid preset; they use the ordinary default
+when the chat is on Astra.
 
-Use `/background stop` to request cancellation of the active run. This stops
-GoAster from continuing the task and requests cancellation of a known pending
-provider response. It cannot undo completed actions or guarantee that an
-in-flight submission or tool action had no effect. Use `/background status`
-to check the outcome. The standalone `/stop` command still cancels only the
-active chat turn.
+New configurations include `astra-pr`. For an existing installation, the
+operator can add the following via the protected model administration workflow
+without changing chat selections or the instance login:
 
-Background runs can use the same shell and environment as foreground runs.
-They do not receive direct cron, migration scheduling, or nested-start tools.
-Instructions against changing schedules or bypassing approvals are behavioral
-guidance, not a sandbox. Keep confidential results out of shared chats.
+```json
+{"id":"gpt-6.3-astra","preset_id":"astra-pr","persistent_reasoning":true}
+```
 
-GoAster stores job state privately and polls stored provider response IDs after
-restart. It does not replay submitted requests or tool actions whose outcome
-could not be recorded. OpenAI may mark a run incomplete when the reasoning
-deadline is reached. Background mode stores responses on the provider; do not
-use it for tasks that require stateless requests.
+Use a new selector, do not repurpose an existing selection for API billing, and
+omit `reasoning_effort` for the persistent preset. Verify the exact entry with
+`goaster-agent test-model astra-pr` only with approval for its separate API usage.
+
+Before upgrading from persistent background runs, let any live runs finish,
+collect their results and reconcile uncertain outcomes on the old version.
+The upgrade retires `/background` and the dedicated worker. Historical records
+in `artefacts/runtime/persistent-reasoning` are left untouched and will not be
+replayed by this version. Remove stale starter skill instructions from active
+discovery while preserving user-owned copies. Ordinary background commands and
+cron are not affected.

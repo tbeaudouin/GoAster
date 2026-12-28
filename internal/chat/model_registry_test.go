@@ -35,6 +35,7 @@ func TestShippedModelConfigIsInstalledAndUsed(t *testing.T) {
 		{ID: "gpt-6.1-terra", Alias: "terra"},
 		{ID: "gpt-6.1-sol", Alias: "sol"},
 		{ID: "gpt-5.6-luna", Alias: "luna"},
+		{ID: persistentReasoningModel, PresetID: "astra-pr", PersistentReasoning: true},
 	}
 	if !reflect.DeepEqual(embedded.Models, want) {
 		t.Fatalf("embedded models = %+v, want %+v", embedded.Models, want)
