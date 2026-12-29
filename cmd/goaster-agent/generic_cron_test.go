@@ -52,6 +52,10 @@ func (session genericCronSession) ReplyWithAttachments(ctx context.Context, mess
 
 func (genericCronSession) PendingModelRecoveryNotice() string { return "" }
 
+func fixedAgentSession(session agentSession) agentSessionFactory {
+	return func(int64, int64) (agentSession, error) { return session, nil }
+}
+
 func genericCronConversation(chatID, threadID int64) context.Context {
 	ctx := chat.WithConversationType(context.Background(), "supergroup")
 	ctx = chat.WithConversationID(ctx, chatID)
@@ -79,7 +83,7 @@ func TestGenericCronProductionLifecyclePersistsExecutionAndDelivery(t *testing.T
 		close(entered)
 		return "scheduled reply", nil
 	}}
-	sessionFor := newAgentSessionFactory(func(int64) agentSession { return session })
+	sessionFor := fixedAgentSession(session)
 	var deliveryQueue cronDeliveryQueue
 	jobs, err := newCronScheduler(sessionFor, func(job scheduler.Job, reply string) error {
 		return deliveryQueue.Enqueue(job, reply)
@@ -170,7 +174,7 @@ func TestGenericCronShutdownRetainsInterruptedExecutionForReview(t *testing.T) {
 		<-ctx.Done()
 		return "", scheduler.ReviewRequiredError{Message: "scheduled turn requires review", Cause: ctx.Err()}
 	}}
-	sessionFor := newAgentSessionFactory(func(int64) agentSession { return session })
+	sessionFor := fixedAgentSession(session)
 	jobs, err := newCronScheduler(sessionFor, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -277,9 +281,7 @@ func newRealCronMigrationHarness(t *testing.T, model func(context.Context, int, 
 		t.Fatal(err)
 	}
 	now := time.Unix(2100000000, 0)
-	sessionFor := newAgentSessionFactory(func(int64) agentSession {
-		return chat.NewSession(chat.Config{Model: "offline-test"}, provider)
-	})
+	sessionFor := newAgentSessionFactory(provider, agentPromptSetup{})
 	jobs, err := newCronSchedulerWithMigrationAt(sessionFor, func(_ scheduler.Job, reply string) error {
 		mu.Lock()
 		queued = append(queued, reply)
@@ -637,8 +639,8 @@ func TestGenericCronSameShapeBusyRetries(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	now := time.Unix(2100000000, 0)
-	jobs, err := newCronSchedulerWithMigrationAt(func(int64, int64) agentSession {
-		return genericCronSession{replyScheduled: func(context.Context, string) (string, error) { return "", chat.ErrSessionBusy }}
+	jobs, err := newCronSchedulerWithMigrationAt(func(int64, int64) (agentSession, error) {
+		return genericCronSession{replyScheduled: func(context.Context, string) (string, error) { return "", chat.ErrSessionBusy }}, nil
 	}, func(scheduler.Job, string) error { return nil }, func(context.Context, migration.Request, int64) migration.OneShotResult {
 		t.Error("unexpected create")
 		return migration.OneShotResult{}
@@ -892,8 +894,8 @@ func TestRestartGuardCronRetryPersistsBeforeExecution(t *testing.T) {
 			t.Setenv("USERPROFILE", home)
 			now := time.Unix(2100000000, 0)
 			calls := 0
-			factory := func(int64, int64) agentSession {
-				return genericCronSession{replyScheduled: func(context.Context, string) (string, error) { calls++; return "done", nil }}
+			factory := func(int64, int64) (agentSession, error) {
+				return genericCronSession{replyScheduled: func(context.Context, string) (string, error) { calls++; return "done", nil }}, nil
 			}
 			newJobs := func() cronSchedulerRuntime {
 				j, err := newCronSchedulerWithMigrationAt(factory, func(scheduler.Job, string) error { return nil }, nil, func() time.Time { return now })
@@ -1285,7 +1287,9 @@ func TestGenericCronMigrationModelFailureAndOtherTools(t *testing.T) {
 				t.Fatal(err)
 			}
 			now := time.Unix(2100000000, 0)
-			jobs, err := newCronSchedulerWithMigrationAt(func(int64, int64) agentSession { return chat.NewSession(chat.Config{Model: "offline-test"}, provider) }, func(scheduler.Job, string) error { return nil }, func(_ context.Context, request migration.Request, _ int64) migration.OneShotResult {
+			jobs, err := newCronSchedulerWithMigrationAt(func(int64, int64) (agentSession, error) {
+				return chat.NewSession(chat.Config{Model: "offline-test"}, provider), nil
+			}, func(scheduler.Job, string) error { return nil }, func(_ context.Context, request migration.Request, _ int64) migration.OneShotResult {
 				return migration.OneShotResult{CreationState: "not_created", Code: "provider_http_error", ServerName: request.ServerName}
 			}, func() time.Time { return now })
 			if err != nil {
@@ -1361,7 +1365,9 @@ func TestGenericCronCompletedMigrationToolOutcome(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			jobs, err := newCronSchedulerWithMigrationAt(func(int64, int64) agentSession { return chat.NewSession(chat.Config{Model: "offline-test"}, provider) }, queue.Enqueue, func(_ context.Context, request migration.Request, _ int64) migration.OneShotResult {
+			jobs, err := newCronSchedulerWithMigrationAt(func(int64, int64) (agentSession, error) {
+				return chat.NewSession(chat.Config{Model: "offline-test"}, provider), nil
+			}, queue.Enqueue, func(_ context.Context, request migration.Request, _ int64) migration.OneShotResult {
 				creates++
 				result := tc.result
 				result.ServerName = request.ServerName
@@ -1442,7 +1448,7 @@ func TestGenericCronMigrationDirectCompletionLocalFailures(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			now := time.Unix(2100000000, 0)
-			jobs, err := newCronSchedulerWithMigrationAt(func(int64, int64) agentSession { return session }, func(scheduler.Job, string) error { enqueued++; return nil }, func(callCtx context.Context, request migration.Request, _ int64) migration.OneShotResult {
+			jobs, err := newCronSchedulerWithMigrationAt(fixedAgentSession(session), func(scheduler.Job, string) error { enqueued++; return nil }, func(callCtx context.Context, request migration.Request, _ int64) migration.OneShotResult {
 				creates++
 				if scenario == "cancel_during_create" {
 					cancel()
@@ -1506,8 +1512,8 @@ func TestGenericCronPreToolFailureQueuesOriginAndQueueFailureRequiresReview(t *t
 				enqueue = func(scheduler.Job, string) error { return errors.New("offline queue failure") }
 			}
 			now := time.Unix(2100000000, 0)
-			jobs, err := newCronSchedulerWithMigrationAt(func(int64, int64) agentSession {
-				return genericCronSession{replyScheduled: func(context.Context, string) (string, error) { return "", errors.New("offline model failure") }}
+			jobs, err := newCronSchedulerWithMigrationAt(func(int64, int64) (agentSession, error) {
+				return genericCronSession{replyScheduled: func(context.Context, string) (string, error) { return "", errors.New("offline model failure") }}, nil
 			}, enqueue, nil, func() time.Time { return now })
 			if err != nil {
 				t.Fatal(err)
@@ -1576,7 +1582,7 @@ func TestScheduledMigrationFailureNoticeAndCauseRetention(t *testing.T) {
 			}}
 			session := chat.NewSession(chat.Config{Model: "offline-test"}, provider)
 			var notices []string
-			err := executeAgentCronJob(context.Background(), scheduler.Job{ID: "job", OriginChatID: 42, OriginChatType: "private"}, tc.coordinator, func(int64, int64) agentSession { return session }, func(_ scheduler.Job, text string) error {
+			err := executeAgentCronJob(context.Background(), scheduler.Job{ID: "job", OriginChatID: 42, OriginChatType: "private"}, tc.coordinator, fixedAgentSession(session), func(_ scheduler.Job, text string) error {
 				notices = append(notices, text)
 				if tc.queueFail {
 					return queueErr
@@ -1603,12 +1609,12 @@ func TestGenericCronEarlyUnavailableNotice(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		coordinator cronExecutionCoordinator
-		factory     func(int64, int64) agentSession
+		factory     agentSessionFactory
 		cause       string
 	}{
 		{"coordinator", nil, nil, "execution coordinator is unavailable"},
 		{"session factory", failingCronCoordinator{}, nil, "session factory is unavailable"},
-		{"session", failingCronCoordinator{}, func(int64, int64) agentSession { return nil }, "session is unavailable"},
+		{"session", failingCronCoordinator{}, fixedAgentSession(nil), "session is unavailable"},
 	} {
 		for _, failQueue := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/queue_failure=%v", tc.name, failQueue), func(t *testing.T) {
@@ -1651,7 +1657,7 @@ func TestGenericCronOrdinaryReplyDelivery(t *testing.T) {
 			var notices []string
 			creates := 0
 			session := genericCronSession{replyScheduled: func(context.Context, string) (string, error) { return tc.reply, nil }}
-			err := executeAgentCronJob(context.Background(), scheduler.Job{OriginChatID: 42}, failingCronCoordinator{}, func(int64, int64) agentSession { return session }, func(_ scheduler.Job, text string) error { notices = append(notices, text); return nil }, func(context.Context, migration.Request, int64) migration.OneShotResult {
+			err := executeAgentCronJob(context.Background(), scheduler.Job{OriginChatID: 42}, failingCronCoordinator{}, fixedAgentSession(session), func(_ scheduler.Job, text string) error { notices = append(notices, text); return nil }, func(context.Context, migration.Request, int64) migration.OneShotResult {
 				creates++
 				return migration.OneShotResult{}
 			})

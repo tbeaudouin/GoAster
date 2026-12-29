@@ -837,12 +837,12 @@ func codexToolProgressFromContext(ctx context.Context) ToolProgress {
 type currentTurnAttachmentsKey struct{}
 
 func NewSession(config Config, provider Provider) *Session {
-	return NewSessionWithMemory(config, provider, nil)
+	return NewEphemeralSession(config, provider, nil)
 }
 
-// NewSessionWithMemory adds Markdown memory to normal provider requests while
-// keeping it out of conversation history and persisted summaries.
-func NewSessionWithMemory(config Config, provider Provider, memory *MemoryStore) *Session {
+// NewEphemeralSession keeps conversation history in memory only. Optional
+// Markdown notes are supplied separately to normal provider requests.
+func NewEphemeralSession(config Config, provider Provider, memory *MemoryStore) *Session {
 	active := strings.TrimSpace(config.Model)
 	if active == "" {
 		active = DefaultModel

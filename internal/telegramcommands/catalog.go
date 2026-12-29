@@ -85,9 +85,9 @@ var catalog = []Command{
 	{
 		Name:            "clear",
 		Usage:           "/clear [n]",
-		HelpDescription: "Clear this chat's history.",
-		MenuDescription: "Clear this chat's history",
-		Access:          "Paired account only, in a private chat, group, or supergroup. Without an argument it clears the chat's shared history; a positive count removes recent user turns. History is shared across Telegram topics. Attachments are not accepted.",
+		HelpDescription: "Clear history for this chat or topic.",
+		MenuDescription: "Clear history for this chat or topic",
+		Access:          "Paired account only, in a private chat, group, or supergroup. Without an argument it clears saved history and retained uploads for the current chat and topic. A positive count removes recent user turns but keeps uploads and older summaries. Attachments are not accepted.",
 	},
 	{
 		Name:            "m",
@@ -113,7 +113,7 @@ var catalog = []Command{
 }
 
 const referenceSharedBehavior = "Before pairing, /help and bare /start provide guidance in private chats; pairing requires a private chat. After pairing, only the paired account can use the bot, and bare /start or /pair provide readiness guidance in private chats, groups, and supergroups. " +
-	"Telegram topics in the same chat share conversation history and model settings. /login, /env, ACCEPT, and /getenv require a private chat. All commands accept an @username suffix matching this bot; commands addressed to another bot are ignored."
+	"Conversation history survives agent restarts and is separate for each chat and topic. Topics in the same chat share model settings. /login, /env, ACCEPT, and /getenv require a private chat. All commands accept an @username suffix matching this bot; commands addressed to another bot are ignored."
 
 // Catalog returns the supported commands in their stable display order.
 func Catalog() []Command {

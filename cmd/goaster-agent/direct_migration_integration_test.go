@@ -45,7 +45,10 @@ func TestDirectMigrationOfflineInitialAndRestart(t *testing.T) {
 		}
 		return migration.OneShotResult{Status: "retry_later", Code: "no_capacity"}
 	}
-	factory := func(int64, int64) agentSession { t.Fatal("direct retry invoked model session"); return nil }
+	factory := func(int64, int64) (agentSession, error) {
+		t.Fatal("direct retry invoked model session")
+		return nil, nil
+	}
 	enqueue := func(scheduler.Job, string) error { notices++; return nil }
 	jobs, err := newCronSchedulerWithMigrationAt(factory, enqueue, create, func() time.Time { return now })
 	if err != nil {
@@ -136,7 +139,7 @@ func TestDirectMigrationPartialHandoffDoesNotReplay(t *testing.T) {
 		}
 		return migration.OneShotResult{Status: "stop"}
 	}
-	jobs, err := newCronSchedulerWithMigrationAt(func(int64, int64) agentSession { t.Fatal("unexpected model"); return nil }, func(scheduler.Job, string) error { notices++; return nil }, create, func() time.Time { return now })
+	jobs, err := newCronSchedulerWithMigrationAt(func(int64, int64) (agentSession, error) { t.Fatal("unexpected model"); return nil, nil }, func(scheduler.Job, string) error { notices++; return nil }, create, func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
 	}

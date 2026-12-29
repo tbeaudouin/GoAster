@@ -306,9 +306,11 @@ func (a *adapter) run(ctx context.Context, ready func() error) error {
 	var offset int64
 	startupUpdates := true
 	var handlers sync.WaitGroup
+	// Keep dispatch ordered per chat, but /clear only invalidates earlier
+	// work in the conversation whose history is being cleared.
 	tails := make(map[int64]chan struct{})
-	epochs := make(map[int64]context.Context)
-	epochCancels := make(map[int64]context.CancelFunc)
+	epochs := make(map[telegramTurnKey]context.Context)
+	epochCancels := make(map[telegramTurnKey]context.CancelFunc)
 	defer func() {
 		for _, cancel := range epochCancels {
 			cancel()
@@ -362,13 +364,14 @@ func (a *adapter) run(ctx context.Context, ready func() error) error {
 					text = m.Caption
 				}
 				text = strings.TrimSpace(text)
+				key := telegramTurnKeyForMessage(*m)
 				isStop := text == telegramStopCommand
 				isClear := chat.ValidClearCommand(text) && !m.hasAttachment() && a.authorizedClear(m)
 				if isClear {
-					if cancel := epochCancels[m.Chat.ID]; cancel != nil {
+					if cancel := epochCancels[key]; cancel != nil {
 						cancel()
 					}
-					epochs[m.Chat.ID], epochCancels[m.Chat.ID] = context.WithCancel(ctx)
+					epochs[key], epochCancels[key] = context.WithCancel(ctx)
 					handlerCtx = context.WithValue(handlerCtx, telegramOrderedClearKey{}, true)
 				}
 				isRestart := isRestartCommand(text)
@@ -383,10 +386,10 @@ func (a *adapter) run(ctx context.Context, ready func() error) error {
 				isLogin := isLoginCommand(text)
 				isControl := isRestart || isLogin || isStop || !isClear && (chat.IsClearCommand(text) || chat.IsModelCommand(text))
 				if !isControl && !isClear {
-					if epochs[m.Chat.ID] == nil {
-						epochs[m.Chat.ID], epochCancels[m.Chat.ID] = context.WithCancel(ctx)
+					if epochs[key] == nil {
+						epochs[key], epochCancels[key] = context.WithCancel(ctx)
 					}
-					handlerCtx = context.WithValue(epochs[m.Chat.ID], telegramStartedKey{}, started)
+					handlerCtx = context.WithValue(epochs[key], telegramStartedKey{}, started)
 				}
 				var previous chan struct{}
 				var done chan struct{}
@@ -734,7 +737,7 @@ func (a *adapter) handle(ctx context.Context, m *message) {
 			if a.agentEndpointAvailable(ctx, "/healthz") {
 				a.send(ctx, m.Chat.ID, "To see all available shortcut commands, use /help.")
 			} else {
-				a.send(ctx, m.Chat.ID, "Paired. The remote agent is not ready; check the remote agent status. You can still use /m to view or select a model and /clear to clear this chat's history.")
+				a.send(ctx, m.Chat.ID, "Paired. The remote agent is not ready; check the remote agent status. You can still use /m to view or select a model and /clear to clear history for this chat or topic.")
 			}
 		}
 		return
@@ -780,12 +783,8 @@ func (a *adapter) handle(ctx context.Context, m *message) {
 	}
 	if chat.ValidClearCommand(text) && !hasAttachment && ctx.Value(telegramOrderedClearKey{}) == nil {
 		a.turnMu.Lock()
-		for key, turns := range a.activeTurns {
-			if key.chatID == m.Chat.ID {
-				for _, turn := range turns {
-					turn.cancel()
-				}
-			}
+		for _, turn := range a.activeTurns[telegramTurnKeyForMessage(*m)] {
+			turn.cancel()
 		}
 		a.turnMu.Unlock()
 	}
@@ -873,7 +872,7 @@ func (a *adapter) handle(ctx context.Context, m *message) {
 		if a.agentEndpointAvailable(ctx, "/healthz") {
 			a.send(ctx, m.Chat.ID, "To see all available shortcut commands, use /help.")
 		} else {
-			a.send(ctx, m.Chat.ID, "The remote agent is not ready; check the remote agent status. You can still use /m to view or select a model and /clear to clear this chat's history.")
+			a.send(ctx, m.Chat.ID, "The remote agent is not ready; check the remote agent status. You can still use /m to view or select a model and /clear to clear history for this chat or topic.")
 		}
 		return
 	}

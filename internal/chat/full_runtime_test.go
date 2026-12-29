@@ -92,7 +92,7 @@ func TestFullRuntimeSessionRequestIncludesToolsSkillsAndMemory(t *testing.T) {
 	if err := RegisterBackgroundCommandTool(provider, manager); err != nil {
 		t.Fatal(err)
 	}
-	session := NewSessionWithMemory(Config{Model: "gpt-test"}, provider, memory)
+	session := NewEphemeralSession(Config{Model: "gpt-test"}, provider, memory)
 	reply, err := session.Reply(context.Background(), "Reply with exactly FULL_RUNTIME_PROMPT_OK and no other text.")
 	if err != nil {
 		t.Fatal(err)

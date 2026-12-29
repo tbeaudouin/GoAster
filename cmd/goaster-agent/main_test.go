@@ -94,6 +94,15 @@ func handlerWithMemoryAndRegistry(provider chat.Provider, memory *chat.MemorySto
 	return handlerWithMemoryAndRegistryWithSecret(provider, memory, checkAuth, registry, testControlSecret)
 }
 
+// A handler can read and write private state even when the provider is a fake.
+func isolateAgentHome(t testing.TB) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	return home
+}
+
 func testAgentStore(t *testing.T) (string, chat.CredentialStore) {
 	t.Helper()
 	home := t.TempDir()
@@ -272,6 +281,7 @@ func TestAgentLoopbackHandler(t *testing.T) {
 		{name: "selected model error is direct", method: "POST", path: "/chat", host: "127.0.0.1:8765", contentType: "application/json", body: `{"message":"hello","chat_id":42}`, provider: fakeProvider{err: chat.ErrModelUnavailable}, status: 503, want: "model " + chat.DefaultModel},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			isolateAgentHome(t)
 			r := httptest.NewRequest(tc.method, "http://"+tc.host+tc.path, strings.NewReader(tc.body))
 			r.Header.Set("Content-Type", tc.contentType)
 			if tc.path == "/chat" {
@@ -305,6 +315,7 @@ func TestAgentLoopbackHandler(t *testing.T) {
 }
 
 func TestAgentModelStreamFailureUsesSafeReference(t *testing.T) {
+	isolateAgentHome(t)
 	providerError := chat.ModelStreamError{
 		Classification: "premature_eof",
 		Cause:          errors.New("private provider body and prompt"),
@@ -320,13 +331,14 @@ func TestAgentModelStreamFailureUsesSafeReference(t *testing.T) {
 }
 
 func TestAgentStreamModelFailureCarriesClassificationReferenceAndProgressOnly(t *testing.T) {
+	isolateAgentHome(t)
 	providerError := chat.ModelStreamError{Classification: "malformed_event", Cause: errors.New("private stream body")}
 	session := streamLifecycleSession{
 		notice: "safe recovery notice",
 		reply:  func(context.Context, string) (string, error) { return "", providerError },
 	}
 	h := handlerWithMemoryAndRegistryWithSecretAndRuntime(readyAuth, chat.ModelRegistry{}, testControlSecret,
-		func(int64, int64) agentSession { return session }, cronDeliveryQueue{})
+		fixedAgentSession(session), cronDeliveryQueue{})
 	result := postChat(t, h, 42, "hello")
 	reference := diagnostics.RequestReference(result.Header().Get(agentRequestReferenceHeader))
 	body := result.Body.String()
@@ -339,6 +351,7 @@ func TestAgentStreamModelFailureCarriesClassificationReferenceAndProgressOnly(t 
 }
 
 func TestAgentBrokenNDJSONStreamCancelsBeforeFurtherWork(t *testing.T) {
+	isolateAgentHome(t)
 	for _, test := range []struct {
 		name       string
 		initial    bool
@@ -375,7 +388,7 @@ func TestAgentBrokenNDJSONStreamCancelsBeforeFurtherWork(t *testing.T) {
 				},
 			}
 			h := handlerWithMemoryAndRegistryWithSecretAndRuntime(readyAuth, chat.ModelRegistry{}, testControlSecret,
-				func(int64, int64) agentSession { return session }, cronDeliveryQueue{})
+				fixedAgentSession(session), cronDeliveryQueue{})
 			request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8765/chat", strings.NewReader(`{"chat_id":42,"message":"run"}`))
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set(controlAuthorizationHeader, testControlSecret)
@@ -426,6 +439,7 @@ func TestServeRejectsInvalidConfiguredControlSecretBeforeStartup(t *testing.T) {
 }
 
 func TestAgentChatRequiresDeploymentSecretBeforeUsingForgedChatID(t *testing.T) {
+	isolateAgentHome(t)
 	providerCalls := 0
 	provider := inspectingProvider(func(context.Context, string) (string, error) {
 		providerCalls++
@@ -457,6 +471,7 @@ func TestAgentChatRequiresDeploymentSecretBeforeUsingForgedChatID(t *testing.T) 
 }
 
 func TestAgentSessionsReuseHistoryAndIsolateChats(t *testing.T) {
+	isolateAgentHome(t)
 	provider := &historyProvider{}
 	h := handler(provider, readyAuth)
 	if response := postChat(t, h, 101, "first"); response.Code != http.StatusOK {
@@ -465,6 +480,8 @@ func TestAgentSessionsReuseHistoryAndIsolateChats(t *testing.T) {
 	if response := postChat(t, h, 202, "other"); response.Code != http.StatusOK {
 		t.Fatalf("other chat status = %d, body = %q", response.Code, response.Body.String())
 	}
+	// Recreate the handler and its entire session cache, retaining only the test home.
+	h = handler(provider, readyAuth)
 	if response := postChat(t, h, 101, "second"); response.Code != http.StatusOK {
 		t.Fatalf("second chat status = %d, body = %q", response.Code, response.Body.String())
 	}
@@ -496,6 +513,7 @@ func TestAgentSessionsReuseHistoryAndIsolateChats(t *testing.T) {
 }
 
 func TestAgentClearIsChatScopedAndWorksWithoutAuthentication(t *testing.T) {
+	isolateAgentHome(t)
 	var histories [][]chat.ChatMessage
 	provider := recordingHistoryProvider(func(history []chat.ChatMessage) string {
 		snapshot := append([]chat.ChatMessage(nil), history...)
@@ -540,15 +558,18 @@ func TestAgentClearIsChatScopedAndWorksWithoutAuthentication(t *testing.T) {
 	}
 
 	authAvailable = false
+	h = handler(provider, checkAuth)
 	recent := postChat(t, h, 101, "/clear 1")
 	if recent.Code != http.StatusOK || !strings.Contains(recent.Body.String(), "Removed 1 recent user turn") {
 		t.Fatalf("counted clear response = %d %q", recent.Code, recent.Body.String())
 	}
+	h = handler(provider, checkAuth)
 	cleared := postChat(t, h, 101, "/clear")
 	if cleared.Code != http.StatusOK || !strings.Contains(cleared.Body.String(), `"reply":"Conversation history cleared. Retained uploads cleared."`) {
 		t.Fatalf("clear response = %d %q", cleared.Code, cleared.Body.String())
 	}
 	authAvailable = true
+	h = handler(provider, checkAuth)
 	if response := postChat(t, h, 101, "after clear"); response.Code != http.StatusOK {
 		t.Fatalf("post-clear chat status = %d", response.Code)
 	}
@@ -649,6 +670,18 @@ func TestAgentPromptUsesRuntimeSkillsAndMemorySetup(t *testing.T) {
 	}
 	if !reflect.DeepEqual(history, []chat.ChatMessage{{Role: "user", Content: "Reply with exactly PROMPT_OK."}}) {
 		t.Fatalf("provider history = %#v, want only the current prompt", history)
+	}
+	if err := runAgentPrompt(context.Background(), "another prompt", io.Discard, provider); err != nil {
+		t.Fatal(err)
+	}
+	memory, history = provider.snapshot()
+	if !strings.Contains(memory.LongTerm, string(starterMemory)) || !reflect.DeepEqual(history, []chat.ChatMessage{{Role: "user", Content: "another prompt"}}) {
+		t.Fatal("one-shot prompt lost Markdown memory or recovered a prior turn")
+	}
+	for _, dir := range []string{filepath.Join(home, ".goaster", "artefacts", "state", "sessions"), filepath.Join(home, ".goaster", "telegram-sessions")} {
+		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("one-shot prompt unexpectedly opened conversation storage")
+		}
 	}
 	metadata, err := artefacts.Discover()
 	if err != nil || !strings.Contains(metadata, "name: goaster-build-test") {
@@ -1266,6 +1299,7 @@ func TestAgentSessionsSerializeSameChatAndRunDifferentChatsConcurrently(t *testi
 }
 
 func TestAgentModelCommandResolvesAliasPersistsChatSelectionAndSkipsAuth(t *testing.T) {
+	isolateAgentHome(t)
 	registry := chat.NewModelRegistryAt(filepath.Join(t.TempDir(), "openai-models.json"))
 	checkAuth := func(context.Context) error { return errors.New("authentication unavailable") }
 	h := handlerWithMemoryAndRegistry(fakeProvider{}, nil, checkAuth, registry)
@@ -1311,6 +1345,7 @@ func TestAgentModelCommandResolvesAliasPersistsChatSelectionAndSkipsAuth(t *test
 }
 
 func TestAgentReportsModelRecoveryEventOnceAndUsesEmergencyModel(t *testing.T) {
+	isolateAgentHome(t)
 	pathName := filepath.Join(t.TempDir(), "openai-models.json")
 	if err := os.WriteFile(pathName, []byte("broken"), 0600); err != nil {
 		t.Fatal(err)
@@ -1345,6 +1380,7 @@ func TestAgentReportsModelRecoveryEventOnceAndUsesEmergencyModel(t *testing.T) {
 }
 
 func TestAgentReloadsUpdatedModelForExistingChat(t *testing.T) {
+	isolateAgentHome(t)
 	pathName := filepath.Join(t.TempDir(), "openai-models.json")
 	registry := chat.NewModelRegistryAt(pathName)
 	provider := recordingModelProvider(func(model string) (string, error) { return model, nil })
@@ -1368,6 +1404,7 @@ func TestAgentReloadsUpdatedModelForExistingChat(t *testing.T) {
 }
 
 func TestAgentKeepsRecoveryNoticeAfterConfigRepair(t *testing.T) {
+	isolateAgentHome(t)
 	pathName := filepath.Join(t.TempDir(), "openai-models.json")
 	if err := os.WriteFile(pathName, []byte("broken"), 0600); err != nil {
 		t.Fatal(err)
@@ -1404,6 +1441,7 @@ func TestAgentKeepsRecoveryNoticeAfterConfigRepair(t *testing.T) {
 var _ http.Handler = handler(fakeProvider{}, readyAuth)
 
 func TestRemoteLoginIsIndependentAndGatesReadiness(t *testing.T) {
+	isolateAgentHome(t)
 	home, remoteStore := testAgentStore(t)
 	localStore, err := chat.NewCredentialStore(filepath.Join(home, ".goaster", "auth.json"))
 	if err != nil {
@@ -1813,6 +1851,7 @@ func TestAgentDoesNotAcceptExpiredOrInsecureCredentials(t *testing.T) {
 }
 
 func TestAgentAuthErrorsAreRedactedAndGateChat(t *testing.T) {
+	isolateAgentHome(t)
 	check := func(context.Context) error { return errors.New("private credential detail") }
 	h := handler(fakeProvider{}, check)
 	w := httptest.NewRecorder()
@@ -2077,8 +2116,7 @@ func TestRestartGuardCommittedAndUnfinishedSessions(t *testing.T) {
 }
 
 func TestRetainedUploadSurvivesNewHandler(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	home := isolateAgentHome(t)
 	data := []byte("retained original")
 	var retainedPath string
 	provider := inspectingProvider(func(_ context.Context, message string) (string, error) {
@@ -2128,8 +2166,7 @@ func TestRetainedUploadSurvivesNewHandler(t *testing.T) {
 }
 
 func TestRetainedRejectsMultipleAttachmentsBeforePersistence(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	home := isolateAgentHome(t)
 	calls := 0
 	provider := inspectingProvider(func(context.Context, string) (string, error) { calls++; return "ok", nil })
 	item := attachment.Incoming{Type: "document", Filename: "x.txt", Size: 1, Data: []byte("x")}
@@ -2143,7 +2180,7 @@ func TestRetainedRejectsMultipleAttachmentsBeforePersistence(t *testing.T) {
 }
 
 func TestRetainedHTTPIsolationAndFailure(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateAgentHome(t)
 	var seen string
 	provider := inspectingProvider(func(_ context.Context, message string) (string, error) { seen = message; return "ok", nil })
 	h := handler(provider, readyAuth)
@@ -2218,7 +2255,7 @@ func TestRetainedHTTPIsolationAndFailure(t *testing.T) {
 }
 
 func TestTopicHistoryIsolationAndScheduledReuse(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateAgentHome(t)
 	var histories [][]chat.ChatMessage
 	provider := recordingHistoryProvider(func(history []chat.ChatMessage) string {
 		histories = append(histories, append([]chat.ChatMessage(nil), history...))
@@ -2236,7 +2273,7 @@ func TestTopicHistoryIsolationAndScheduledReuse(t *testing.T) {
 		}
 		return "ok"
 	})
-	factory := newAgentSessionFactory(func(int64) agentSession { return chat.NewSession(chat.Config{Model: chat.DefaultModel}, provider) })
+	factory := newAgentSessionFactory(provider, agentPromptSetup{})
 	h := handlerWithMemoryAndRegistryWithSecretAndRuntime(readyAuth, chat.ModelRegistry{}, testControlSecret, factory, cronDeliveryQueue{})
 	send := func(topic int, message string) {
 		payload := map[string]any{"chat_id": 991, "thread_id": topic, "message": message}
@@ -2275,7 +2312,11 @@ func TestTopicHistoryIsolationAndScheduledReuse(t *testing.T) {
 	if !found {
 		t.Fatal("topic B clear erased topic A")
 	}
-	if _, err := factory(991, 1).ReplyScheduled(context.Background(), "scheduled"); err != nil {
+	session, err := factory(991, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.ReplyScheduled(context.Background(), "scheduled"); err != nil {
 		t.Fatal(err)
 	}
 	found = false
@@ -2371,7 +2412,7 @@ func TestLoginSwitchesProtectedOpenAIMode(t *testing.T) {
 }
 
 func TestTelegramReplyUsesScopedRetainedUpload(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateAgentHome(t)
 	var seen string
 	h := handler(inspectingProvider(func(_ context.Context, message string) (string, error) { seen = message; return "ok", nil }), readyAuth)
 	post := func(chatID, threadID, uploadID, replyID int64, items []attachment.Incoming) {
