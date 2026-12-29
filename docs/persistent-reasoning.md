@@ -13,7 +13,12 @@ OpenAI login is a subscription. If needed, add the key via the owner's private
 `/env` workflow. Interactive turns on any preset configured with
 `persistent_reasoning: true` are automatically billed through the OpenAI API.
 GoAster sends synchronous stored Responses and carries the latest response ID
-in memory only, so the provider can continue the reasoning across tool calls. The provider stores
+in memory only, so the provider can continue the reasoning across tool calls and consecutive successful turns in one topic.
+A model change followed by a standard turn, restart, compaction, clear, or approaching
+24-hour deadline starts a new chain with bounded quoted history. A rejected missing
+parent can be replaced once before tools run. Tool continuations are never replayed.
+Across chains only saved, sanitized evidence and replies transfer, not raw tool
+payloads, hidden reasoning, or old image bytes. The provider stores
 responses; this is not a stateless data path. GoAster neither polls nor resumes
 a timed-out or interrupted turn. The turn is capped at 18 minutes. Unattended
 scheduled turns do not inherit this paid preset; they use the ordinary default

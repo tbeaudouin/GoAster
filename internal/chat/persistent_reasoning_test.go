@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"goaster/internal/localenv"
 )
@@ -192,5 +193,111 @@ func TestPersistentFailuresDoNotReplayOrExposeCredentials(t *testing.T) {
 				t.Fatal("cancellation was lost")
 			}
 		})
+	}
+}
+
+func TestPersistentSessionContinuity(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	savePersistentTestEnvironment(t, map[string]string{localenv.OpenAIKeyName: "offline-key"})
+	registry := NewModelRegistryAt(filepath.Join(t.TempDir(), "models.json"))
+	selectModel := func(name string) {
+		if _, err := registry.Select(42, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	selectModel("astra-pr")
+	n := 0
+	transport := errorLoggingRoundTripper(func(req *http.Request) (*http.Response, error) {
+		n++
+		var body struct {
+			Previous string `json:"previous_response_id"`
+			Input    []codexInputItem
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if n == 4 {
+			if req.URL.Host != "example.invalid" {
+				t.Fatal("wrong route")
+			}
+			return persistentTestResponse(200, `{"output_text":"standard answer"}`), nil
+		}
+		for _, item := range body.Input {
+			if item.Role == "assistant" {
+				t.Fatal("assistant replay")
+			}
+		}
+		if n == 2 {
+			if body.Previous != "resp_a" || len(body.Input) != 1 {
+				t.Fatal("missing parent or duplicated history")
+			}
+			return persistentTestResponse(404, `{"error":{"code":"previous_response_not_found","message":"private-value"}}`), nil
+		}
+		if body.Previous != "" {
+			t.Fatal("stale parent")
+		}
+		data, _ := json.Marshal(body.Input)
+		if n == 3 && !strings.Contains(string(data), "first answer") {
+			t.Fatal("lost history")
+		}
+		if n == 5 && !strings.Contains(string(data), "standard answer") {
+			t.Fatal("lost switch")
+		}
+		if n == 6 && strings.Contains(string(data), "first answer") {
+			t.Fatal("clear leaked history")
+		}
+		if n == 1 {
+			return persistentTestResponse(200, `{"id":"resp_a","status":"completed","output_text":"first answer"}`), nil
+		}
+		return persistentTestResponse(200, `{"id":"resp_b","status":"completed","output_text":"next"}`), nil
+	})
+	s := NewSession(Config{Registry: registry, ChatID: 42}, runtimeTestProvider(t, &http.Client{Transport: transport}, "https://example.invalid/responses"))
+	send := func(text string) {
+		if _, err := s.Reply(context.Background(), text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("one")
+	logged := captureChatDiagnostics(t, func() { send("two") })
+	if strings.Contains(logged, "private-value") || !strings.Contains(logged, "ERROR") {
+		t.Fatal("unsafe or missing recovery diagnostic")
+	}
+	selectModel("sol")
+	send("three")
+	selectModel("astra-pr")
+	send("four")
+	send("/clear")
+	send("five")
+	if n != 6 {
+		t.Fatal(n)
+	}
+	now := time.Now()
+	if (persistentChain{"resp_a", now.Add(-24 * time.Hour)}).valid(now) {
+		t.Fatal("expired chain")
+	}
+}
+
+func TestPersistentMissingParentAfterToolStops(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ctx := withPersistentTurnCredential(context.Background(), Credential{apiKeyMode: true, AccessToken: "offline"})
+	ctx = context.WithValue(ctx, persistentLinkKey{}, persistentLink{parent: "resp_old"})
+	p := NewCodexProvider(CredentialStore{})
+	requests, executions := 0, 0
+	p.httpClient = &http.Client{Transport: errorLoggingRoundTripper(func(req *http.Request) (*http.Response, error) {
+		requests++
+		if requests == 1 {
+			return persistentTestResponse(200, `{"id":"resp_tool","status":"completed","output":[{"type":"function_call","name":"test_probe","call_id":"call_a","arguments":"{}"}]}`), nil
+		}
+		if requests != 2 {
+			t.Fatal("replayed after execution")
+		}
+		return persistentTestResponse(404, `{"error":{"code":"previous_response_not_found"}}`), nil
+	})}
+	if err := p.RegisterTool(Tool{Name: "test_probe", Description: "test", Parameters: map[string]any{"type": "object"}, Handler: func(context.Context, string) (string, error) { executions++; return "done", nil }}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := p.Reply(ctx, persistentReasoningModel, "offline")
+	if !errors.Is(err, errMissingParent) || executions != 1 || requests != 2 {
+		t.Fatal("unexpected replay or error")
 	}
 }

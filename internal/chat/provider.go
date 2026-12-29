@@ -772,6 +772,7 @@ type Session struct {
 	active                      string
 	reasoningEffort             string
 	persistentReasoning         bool
+	persistentChain             persistentChain
 	history                     []ChatMessage
 	summary                     string
 	migrationDiagnostics        []MigrationDiagnostic
@@ -1010,6 +1011,7 @@ func (s *Session) replyWithAttachments(ctx context.Context, message string, atta
 		return "", errors.Join(ErrSessionBusy, errors.New("conversation recovery needs an interactive turn"))
 	}
 	if IsClearCommand(message) {
+		s.persistentChain = persistentChain{}
 		count, all, valid := parseClearCommand(message)
 		if !valid || len(attachments) != 0 {
 			return "Usage: /clear [n]", nil
@@ -1125,6 +1127,8 @@ func (s *Session) replyWithAttachments(ctx context.Context, message string, atta
 		overhead += estimateMessageTokens(ChatMessage{Role: "user", Content: retainedInstructions("", retained)})
 	}
 
+	chain := s.persistentChain
+	s.persistentChain = persistentChain{}
 	candidate := append(cloneChatMessages(s.history), ChatMessage{Role: "user", Content: historyMessage})
 	normalized, trimmed, err := normalizeChatMessages(candidate)
 	if err != nil {
@@ -1382,6 +1386,21 @@ func (s *Session) replyWithAttachments(ctx context.Context, message string, atta
 		}
 		return nil
 	})
+	// Only publish a continuation after the final conversation checkpoint succeeds.
+	var committed persistentChain
+	if isPersistentTurn(replyContext) && !scheduled {
+		now := time.Now()
+		if trimmed || summarize || diagnosticNotice != "" || recoveryNotice != "" || !chain.valid(now) {
+			chain = persistentChain{started: now}
+		}
+		replyContext = context.WithValue(replyContext, persistentLinkKey{}, persistentLink{chain.id, func(id string, rebuilt bool) {
+			if rebuilt {
+				chain.started = now
+			}
+			chain.id = id
+			committed = chain
+		}})
+	}
 	reply, err = s.replyWithHistory(replyContext, requestMessage, requestHistory)
 	if err != nil {
 		// A failed checkpoint may have an uncertain on-disk result; never write over it.
@@ -1491,6 +1510,9 @@ func (s *Session) replyWithAttachments(ctx context.Context, message string, atta
 		s.storeVersion = version
 	}
 	s.history = completed
+	if !completedTrimmed && !completedBudgetTrimmed && historyReply == reply {
+		s.persistentChain = committed
+	}
 	s.summary = summary
 	s.migrationDiagnostics = cloneMigrationDiagnostics(turnMigrationDiagnostics)
 	s.migrationDiagnosticsPending = false

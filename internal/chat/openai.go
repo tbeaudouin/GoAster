@@ -2220,6 +2220,19 @@ func (p *CodexProvider) requestReply(ctx context.Context, credential Credential,
 	var previous string
 	var nextInput []codexInputItem
 	seenResponseIDs := make(map[string]bool)
+	var link persistentLink
+	rebuilt := false
+	if isPersistentTurn(ctx) {
+		input = persistentHistory(input)
+		link, _ = ctx.Value(persistentLinkKey{}).(persistentLink)
+		if link.parent != "" && len(history) > 0 && history[len(history)-1].Role == "user" {
+			previous = link.parent
+			seenResponseIDs[previous] = true
+			nextInput = append(nextInput, input[:len(input)-len(history)]...)
+			nextInput = append(nextInput, input[len(input)-1])
+		}
+	}
+
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", 0, err
@@ -2239,6 +2252,14 @@ func (p *CodexProvider) requestReply(ctx context.Context, credential Credential,
 		requestContext = withCodexToolProgress(requestContext, ToolProgress{Started: toolStartedCount, Completed: toolCompletedCount})
 		phase = "pre-stream"
 		response, status, err := p.requestCodexStep(requestContext, credential, model, input, allowTools && !finishing, previous, nextInput)
+		// Only a rejected cross-turn parent is safe to replace. Never rewind a tool loop.
+		if errors.Is(err, errMissingParent) && previous != "" && previous == link.parent && !toolStarted && !rebuilt && ctx.Err() == nil {
+			diagnostics.Error("chat.provider", err, diagnostics.Field{Key: "phase", Value: "persistent_response"}, diagnostics.Field{Key: "model", Value: model}, diagnostics.Field{Key: "retry", Value: "rebuild_history"}, diagnostics.Field{Key: "attempt", Value: "1/2"})
+			previous = ""
+			nextInput = nil
+			rebuilt = true
+			continue
+		}
 		// Keep selected image bytes only for the immediate continuation request.
 		if imageIndex >= 0 {
 			input[imageIndex].Content = input[imageIndex].Content[:1]
@@ -2288,6 +2309,9 @@ func (p *CodexProvider) requestReply(ctx context.Context, credential Credential,
 			return notice + "\n\n" + response.Text, status, nil
 		}
 		if len(response.ToolCalls) == 0 {
+			if link.commit != nil && response.ResponseID != "" {
+				link.commit(response.ResponseID, rebuilt)
+			}
 			return response.Text, status, nil
 		}
 		if !allowTools {
