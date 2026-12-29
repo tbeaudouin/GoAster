@@ -15,6 +15,7 @@ import (
 )
 
 func TestAgentRuntimeDiagnosticsCaptureAuthenticationAndProviderCauses(t *testing.T) {
+	isolateAgentHome(t)
 	var output bytes.Buffer
 	restore := diagnostics.SetOutput(&output)
 	defer restore()

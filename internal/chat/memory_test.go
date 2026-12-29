@@ -221,7 +221,7 @@ func TestSessionInjectsMemoryContextWithoutChangingHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	provider := &memoryContextProvider{}
-	session := NewSessionWithMemory(Config{Model: "primary"}, provider, store)
+	session := NewEphemeralSession(Config{Model: "primary"}, provider, store)
 	if _, err := session.Reply(context.Background(), "hello"); err != nil {
 		t.Fatal(err)
 	}

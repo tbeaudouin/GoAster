@@ -16,6 +16,7 @@ import (
 	"goaster/internal/attachment"
 	"goaster/internal/chat"
 	"goaster/internal/diagnostics"
+	"goaster/internal/filesync"
 	"goaster/internal/migration"
 	"goaster/internal/scheduler"
 )
@@ -27,21 +28,7 @@ type agentSession interface {
 	PendingModelRecoveryNotice() string
 }
 
-func newAgentSessionFactory(create func(int64) agentSession) func(int64, int64) agentSession {
-	var sessionsMu sync.Mutex
-	sessions := make(map[attachment.RetainedScope]agentSession)
-	return func(chatID, topicID int64) agentSession {
-		key := attachment.RetainedScope{ChatID: chatID, ThreadID: topicID}
-		sessionsMu.Lock()
-		defer sessionsMu.Unlock()
-		if session := sessions[key]; session != nil {
-			return session
-		}
-		session := create(chatID)
-		sessions[key] = session
-		return session
-	}
-}
+type agentSessionFactory func(chatID, threadID int64) (agentSession, error)
 
 type cronSchedulerRuntime interface {
 	chat.CronScheduler
@@ -58,15 +45,15 @@ type cronExecutionCoordinator interface {
 
 type scheduledMigrationCreate func(context.Context, migration.Request, int64) migration.OneShotResult
 
-func newCronScheduler(sessionFor func(int64, int64) agentSession, enqueue func(scheduler.Job, string) error) (cronSchedulerRuntime, error) {
+func newCronScheduler(sessionFor agentSessionFactory, enqueue func(scheduler.Job, string) error) (cronSchedulerRuntime, error) {
 	return newCronSchedulerWithMigration(sessionFor, enqueue, nil)
 }
 
-func newCronSchedulerWithMigration(sessionFor func(int64, int64) agentSession, enqueue func(scheduler.Job, string) error, create scheduledMigrationCreate) (cronSchedulerRuntime, error) {
+func newCronSchedulerWithMigration(sessionFor agentSessionFactory, enqueue func(scheduler.Job, string) error, create scheduledMigrationCreate) (cronSchedulerRuntime, error) {
 	return newCronSchedulerWithMigrationAt(sessionFor, enqueue, create, nil)
 }
 
-func newCronSchedulerWithMigrationAt(sessionFor func(int64, int64) agentSession, enqueue func(scheduler.Job, string) error, create scheduledMigrationCreate, now func() time.Time) (cronSchedulerRuntime, error) {
+func newCronSchedulerWithMigrationAt(sessionFor agentSessionFactory, enqueue func(scheduler.Job, string) error, create scheduledMigrationCreate, now func() time.Time) (cronSchedulerRuntime, error) {
 	var jobs cronSchedulerRuntime
 	created, err := scheduler.New(scheduler.Options{
 		Now: now,
@@ -85,7 +72,7 @@ func newCronSchedulerWithMigrationAt(sessionFor func(int64, int64) agentSession,
 	return jobs, nil
 }
 
-func executeAgentCronJob(ctx context.Context, job scheduler.Job, coordinator cronExecutionCoordinator, sessionFor func(int64, int64) agentSession, enqueue func(scheduler.Job, string) error, create scheduledMigrationCreate) error {
+func executeAgentCronJob(ctx context.Context, job scheduler.Job, coordinator cronExecutionCoordinator, sessionFor agentSessionFactory, enqueue func(scheduler.Job, string) error, create scheduledMigrationCreate) error {
 	if job.TaskType == scheduler.TaskMigrationCreateOnce {
 		return executeDirectMigration(ctx, job, coordinator, enqueue, create)
 	}
@@ -104,10 +91,15 @@ func executeAgentCronJob(ctx context.Context, job scheduler.Job, coordinator cro
 		diagnostics.Error("agent.cron.execute", cause, diagnostics.Field{Key: "reason", Value: "session factory is unavailable"})
 		return earlyCronFailure(job, enqueue, "scheduled chat turn is unavailable", cause)
 	}
-	session := sessionFor(job.OriginChatID, job.OriginThreadID)
-	if session == nil {
-		cause := errors.New("generic cron session is unavailable")
-		diagnostics.Error("agent.cron.execute", cause, diagnostics.Field{Key: "reason", Value: "session is unavailable"})
+	session, err := sessionFor(job.OriginChatID, job.OriginThreadID)
+	if err != nil || session == nil {
+		cause := errors.Join(errors.New("generic cron session is unavailable"), err)
+		diagnostics.Error("agent.cron.session_load", cause, diagnostics.Field{Key: "stage", Value: "storage"})
+		// A competing writer can hold the turn lock during the first load.
+		// No model or tool has run, so this case is safe to defer.
+		if filesync.IsLockBusy(err) {
+			return scheduler.ErrRetry
+		}
 		return earlyCronFailure(job, enqueue, "scheduled chat turn is unavailable", cause)
 	}
 	requestContext := chat.WithConversationType(ctx, job.OriginChatType)

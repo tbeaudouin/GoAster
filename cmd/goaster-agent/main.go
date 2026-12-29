@@ -397,8 +397,31 @@ func authorizeMigrationOwner(owner int64) error {
 	return nil
 }
 
-func newAgentSession(provider chat.Provider, memory *chat.MemoryStore, registry chat.ModelRegistry, chatID int64) *chat.Session {
-	return chat.NewSessionWithMemory(chat.Config{Registry: registry, ChatID: chatID}, provider, memory)
+// Interactive and scheduled turns share one ordered session per Telegram scope.
+// Open lazily after authorization and never cache a failed load or fall back to
+// an empty conversation when the saved state is inaccessible.
+func newAgentSessionFactory(provider chat.Provider, setup agentPromptSetup) agentSessionFactory {
+	var sessionsMu sync.Mutex
+	sessions := make(map[attachment.RetainedScope]agentSession)
+	return func(chatID, threadID int64) (agentSession, error) {
+		key := attachment.RetainedScope{ChatID: chatID, ThreadID: threadID}
+		sessionsMu.Lock()
+		defer sessionsMu.Unlock()
+		if session := sessions[key]; session != nil {
+			return session, nil
+		}
+		path, err := chat.TelegramSessionPath(chatID, threadID)
+		if err != nil {
+			return nil, err
+		}
+		config := chat.Config{Registry: setup.registry, ChatID: chatID}
+		session, err := chat.NewSessionWithStoreAndMemory(config, provider, chat.NewSessionStoreAt(path), setup.memory)
+		if err != nil {
+			return nil, fmt.Errorf("load Telegram conversation: %w", err)
+		}
+		sessions[key] = session
+		return session, nil
+	}
 }
 
 func newAgentProvider(store chat.CredentialStore) (*chat.CodexProvider, command.BackgroundCommandManager, error) {
@@ -432,7 +455,7 @@ func runAgentPrompt(ctx context.Context, message string, output io.Writer, provi
 	if err != nil {
 		return err
 	}
-	session := newAgentSession(provider, setup.memory, setup.registry, 0)
+	session := chat.NewEphemeralSession(chat.Config{Registry: setup.registry}, provider, setup.memory)
 	reply, err := session.Reply(ctx, message)
 	if err != nil {
 		return err
@@ -509,9 +532,7 @@ func serve(store chat.CredentialStore) (serveErr error) {
 		return err
 	}
 	defer func() { serveErr = errors.Join(serveErr, backgroundManager.Close()) }()
-	sessionFor := newAgentSessionFactory(func(chatID int64) agentSession {
-		return newAgentSession(provider, setup.memory, setup.registry, chatID)
-	})
+	sessionFor := newAgentSessionFactory(provider, setup)
 	migrationOptions := pairedMigrationOptions()
 	var deliveryQueue cronDeliveryQueue
 	cronJobs, err := newCronSchedulerWithMigration(sessionFor, func(job scheduler.Job, reply string) error {
@@ -589,22 +610,21 @@ func normalServerStop(err error) bool {
 }
 
 func handlerWithMemoryAndRegistryWithSecret(provider chat.Provider, memory *chat.MemoryStore, checkAuth func(context.Context) error, registry chat.ModelRegistry, controlSecret string) http.Handler {
-	return handlerWithMemoryAndRegistryWithSecretAndRuntime(checkAuth, registry, controlSecret, newAgentSessionFactory(func(chatID int64) agentSession {
-		return newAgentSession(provider, memory, registry, chatID)
-	}), cronDeliveryQueue{})
+	sessionFor := newAgentSessionFactory(provider, agentPromptSetup{memory: memory, registry: registry})
+	return handlerWithMemoryAndRegistryWithSecretAndRuntime(checkAuth, registry, controlSecret, sessionFor, cronDeliveryQueue{})
 }
 
-func handlerWithMemoryAndRegistryWithSecretAndRuntime(checkAuth func(context.Context) error, registry chat.ModelRegistry, controlSecret string, sessionFor func(int64, int64) agentSession, deliveryQueue cronDeliveryQueue, listBackground ...func(context.Context) ([]command.BackgroundSession, error)) http.Handler {
+func handlerWithMemoryAndRegistryWithSecretAndRuntime(checkAuth func(context.Context) error, registry chat.ModelRegistry, controlSecret string, sessionFor agentSessionFactory, deliveryQueue cronDeliveryQueue, listBackground ...func(context.Context) ([]command.BackgroundSession, error)) http.Handler {
 	return handlerWithMemoryAndRegistryWithSecretAndRuntimeAndLogin(checkAuth, registry, controlSecret, nil, sessionFor, deliveryQueue, listBackground...)
 }
 
-func handlerWithMemoryAndRegistryWithSecretAndRuntimeAndLogin(checkAuth func(context.Context) error, registry chat.ModelRegistry, controlSecret string, login func(context.Context, func(string, string) error) error, sessionFor func(int64, int64) agentSession, deliveryQueue cronDeliveryQueue, listBackground ...func(context.Context) ([]command.BackgroundSession, error)) http.Handler {
+func handlerWithMemoryAndRegistryWithSecretAndRuntimeAndLogin(checkAuth func(context.Context) error, registry chat.ModelRegistry, controlSecret string, login func(context.Context, func(string, string) error) error, sessionFor agentSessionFactory, deliveryQueue cronDeliveryQueue, listBackground ...func(context.Context) ([]command.BackgroundSession, error)) http.Handler {
 	return runtimeHandler(checkAuth, registry, controlSecret, login, sessionFor, deliveryQueue, listBackground...)
 }
 
-func runtimeHandler(checkAuth func(context.Context) error, registry chat.ModelRegistry, controlSecret string, login func(context.Context, func(string, string) error) error, sessionFor func(int64, int64) agentSession, deliveryQueue cronDeliveryQueue, listBackground ...func(context.Context) ([]command.BackgroundSession, error)) http.Handler {
+func runtimeHandler(checkAuth func(context.Context) error, registry chat.ModelRegistry, controlSecret string, login func(context.Context, func(string, string) error) error, sessionFor agentSessionFactory, deliveryQueue cronDeliveryQueue, listBackground ...func(context.Context) ([]command.BackgroundSession, error)) http.Handler {
 	if sessionFor == nil {
-		sessionFor = func(int64, int64) agentSession { return nil }
+		sessionFor = func(int64, int64) (agentSession, error) { return nil, errors.New("session factory is unavailable") }
 	}
 	var environmentSerialMu sync.Mutex
 	environmentProposals := make(map[environmentProposalKey]environmentProposal)
@@ -1167,10 +1187,10 @@ func runtimeHandler(checkAuth func(context.Context) error, registry chat.ModelRe
 				Arguments string `json:"arguments"`
 			}{"tool_call", name, arguments})
 		}
-		session := sessionFor(request.ChatID, request.ThreadID)
-		if session == nil {
-			err := errors.New("agent conversation session is unavailable")
-			diagnostics.Error("agent.chat.session", err, diagnostics.Field{Key: "reason", Value: "session factory returned nil"}, diagnostics.Field{Key: "request_reference", Value: requestReference})
+		session, err := sessionFor(request.ChatID, request.ThreadID)
+		if err != nil || session == nil {
+			cause := errors.Join(errors.New("agent conversation session is unavailable"), err)
+			diagnostics.Error("agent.chat.session_load", cause, diagnostics.Field{Key: "stage", Value: "storage"}, diagnostics.Field{Key: "request_reference", Value: requestReference})
 			http.Error(w, "conversation session unavailable", http.StatusServiceUnavailable)
 			return
 		}

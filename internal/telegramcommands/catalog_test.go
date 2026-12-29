@@ -85,6 +85,9 @@ func TestReferenceContainsCanonicalCommandsAndAccessRequirements(t *testing.T) {
 		"/start CODE never pairs or forwards the code",
 		"Native Telegram menu: yes",
 		"running GoAster binary for this request",
+		"clears saved history and retained uploads for the current chat and topic",
+		"separate for each chat and topic",
+		"Topics in the same chat share model settings",
 	} {
 		if !strings.Contains(reference, want) {
 			t.Errorf("reference omitted %q", want)

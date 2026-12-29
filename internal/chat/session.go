@@ -19,11 +19,12 @@ import (
 )
 
 const (
-	sessionDirectoryName  = ".goaster"
-	sessionFilename       = "session.json"
-	sessionFormatVersion  = 2
-	sessionStateDirectory = "state"
-	sessionDirectory      = "sessions"
+	sessionDirectoryName     = ".goaster"
+	sessionFilename          = "session.json"
+	sessionFormatVersion     = 2
+	sessionStateDirectory    = "state"
+	sessionDirectory         = "sessions"
+	telegramSessionDirectory = "telegram-sessions"
 
 	// The file limit leaves room for a full context window after JSON escaping
 	// while keeping reads and writes bounded.
@@ -88,7 +89,7 @@ func (err conversationLockBusyError) Error() string        { return err.cause.Er
 func (err conversationLockBusyError) Unwrap() error        { return err.cause }
 func (err conversationLockBusyError) Is(target error) bool { return target == errConversationLockBusy }
 
-// SessionStore persists the local terminal conversation separately from
+// SessionStore persists a single bounded conversation separately from
 // credentials and environment settings.
 type SessionStore struct {
 	Path string
@@ -145,6 +146,23 @@ func NewSessionStore(path string) (*SessionStore, error) {
 	return &SessionStore{Path: path}, nil
 }
 
+// TelegramSessionPath keeps transcripts out of the shared artefact workspace
+// and its exports. As with retained uploads, thread zero is the default topic.
+func TelegramSessionPath(chatID, threadID int64) (string, error) {
+	if chatID == 0 || threadID < 0 {
+		return "", errors.New("invalid Telegram conversation scope")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("locate Telegram conversation home: %w", err)
+	}
+	if !filepath.IsAbs(home) {
+		return "", errors.New("Telegram conversation home must be absolute")
+	}
+	scope := sha256.Sum256([]byte(fmt.Sprintf("%d:%d", chatID, threadID)))
+	return filepath.Join(home, sessionDirectoryName, telegramSessionDirectory, fmt.Sprintf("%x.json", scope)), nil
+}
+
 // NewSessionStoreAt creates a store for an isolated local path.
 func NewSessionStoreAt(path string) *SessionStore {
 	return &SessionStore{Path: path}
@@ -183,7 +201,7 @@ func NewSessionWithStoreAndMemory(config Config, provider Provider, store *Sessi
 	if store == nil {
 		return nil, fmt.Errorf("conversation store is nil")
 	}
-	session := NewSessionWithMemory(config, provider, memory)
+	session := NewEphemeralSession(config, provider, memory)
 	loaded, err := store.loadState(&session.storeVersion)
 	if err != nil {
 		return nil, err
@@ -718,6 +736,14 @@ func validateSessionDirectory(directory string, create bool) error {
 	if directory == "." {
 		return nil
 	}
+	// Check both private components on each lock, including for cached
+	// sessions. MkdirAll on the leaf alone would follow a replaced parent.
+	telegram := filepath.Base(directory) == telegramSessionDirectory && filepath.Base(filepath.Dir(directory)) == sessionDirectoryName
+	if telegram {
+		if err := validateSessionDirectory(filepath.Dir(directory), create); err != nil {
+			return err
+		}
+	}
 	if create {
 		root, rootErr := artefacts.Root()
 		if rootErr == nil && filepath.Clean(directory) == filepath.Join(root, sessionStateDirectory, sessionDirectory) {
@@ -743,7 +769,7 @@ func validateSessionDirectory(directory string, create bool) error {
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return fmt.Errorf("conversation directory must be a real directory")
 	}
-	if filepath.Base(directory) == sessionDirectoryName {
+	if filepath.Base(directory) == sessionDirectoryName || telegram {
 		if create {
 			if err := os.Chmod(directory, 0700); err != nil {
 				return fmt.Errorf("restrict conversation directory: %w", err)
