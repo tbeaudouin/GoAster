@@ -1476,6 +1476,9 @@ func modelCommandReply(registry chat.ModelRegistry, chatID int64, message string
 			return result
 		}
 		for _, option := range options {
+			if option.ID == "gpt-6.3-astra" {
+				continue
+			}
 			result += "\n" + formatModelSelection("Available", option) + ": /m " + option.PresetID
 		}
 		return result

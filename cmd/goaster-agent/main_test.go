@@ -1305,7 +1305,7 @@ func TestAgentModelCommandResolvesAliasPersistsChatSelectionAndSkipsAuth(t *test
 	h := handlerWithMemoryAndRegistry(fakeProvider{}, nil, checkAuth, registry)
 
 	current := postChat(t, h, 101, "/m")
-	if current.Code != http.StatusOK || !strings.Contains(current.Body.String(), `"reply":"Current model: gpt-6.1-terra (terra)\nAvailable: astra-pr`) {
+	if current.Code != http.StatusOK || !strings.Contains(current.Body.String(), `"reply":"Current model: gpt-6.1-terra (terra)"`) {
 		t.Fatalf("current model response = %d %q", current.Code, current.Body.String())
 	}
 	selected := postChat(t, h, 101, "/m sol")
@@ -1313,11 +1313,11 @@ func TestAgentModelCommandResolvesAliasPersistsChatSelectionAndSkipsAuth(t *test
 		t.Fatalf("alias selection response = %d %q", selected.Code, selected.Body.String())
 	}
 	current = postChat(t, h, 101, "/m")
-	if current.Code != http.StatusOK || !strings.Contains(current.Body.String(), `"reply":"Current model: gpt-6.1-sol (sol)\nAvailable: astra-pr`) {
+	if current.Code != http.StatusOK || !strings.Contains(current.Body.String(), `"reply":"Current model: gpt-6.1-sol (sol)"`) {
 		t.Fatalf("persisted model response = %d %q", current.Code, current.Body.String())
 	}
 	other := postChat(t, h, 202, "/m")
-	if other.Code != http.StatusOK || !strings.Contains(other.Body.String(), `"reply":"Current model: gpt-6.1-terra (terra)\nAvailable: astra-pr`) {
+	if other.Code != http.StatusOK || !strings.Contains(other.Body.String(), `"reply":"Current model: gpt-6.1-terra (terra)"`) {
 		t.Fatalf("other chat response = %d %q", other.Code, other.Body.String())
 	}
 
@@ -1353,11 +1353,11 @@ func TestAgentSelectsPersistentPresetWithPlainModelCommand(t *testing.T) {
 		t.Helper()
 		response := postChat(t, h, 101, message)
 		var payload struct{ Reply string }
-		if err := json.Unmarshal(response.Body.Bytes(), &payload); response.Code != http.StatusOK || err != nil || !strings.Contains(payload.Reply, want) {
+		if err := json.Unmarshal(response.Body.Bytes(), &payload); response.Code != http.StatusOK || err != nil || payload.Reply != want {
 			t.Fatalf("response to %q = %d %q, want %q", message, response.Code, response.Body.String(), want)
 		}
 	}
-	checkReply("/m", "Available: astra-pr (gpt-6.3-astra) — Persistent reasoning · OpenAI API billed: /m astra-pr")
+	checkReply("/m", "Current model: gpt-6.1-terra (terra)")
 	checkReply("/m astra-pr", chat.PersistentKeyGuidance)
 	if state, err := registry.Current(101); err != nil || state.Selection.PersistentReasoning {
 		t.Fatalf("selected a paid preset without a key: %+v, %v", state, err)

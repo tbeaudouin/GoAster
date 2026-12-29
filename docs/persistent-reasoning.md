@@ -1,7 +1,7 @@
 # Synchronous persistent reasoning in Telegram
 
-In an OpenAI chat, `/m` shows the current selection and lists any API-billed
-presets. Use `/m astra-pr` to select the shipped Astra preset for
+In an OpenAI chat, `/m` shows the current selection. Astra is not listed as an available preset.
+Use `/m astra-pr` to select the shipped Astra preset for
 all topics in that chat. Then send messages normally. The agent completes
 reasoning and tool calls in the same interactive turn. Use `/stop` in its
 originating topic to cancel the current turn; cancellation cannot undo a
