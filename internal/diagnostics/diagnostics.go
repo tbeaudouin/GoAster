@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -234,6 +235,15 @@ func errorRecord(operation string, err error, fields []Field, skipAttempts bool)
 			value = MigrationProviderFieldDetail(field.Value)
 		case "backend_type":
 			value = BackendValue(field.Value)
+		case "rejected_param":
+			value = OpenAIParam(field.Value)
+		case "rejection_reason":
+			switch field.Value {
+			case "context_limit", "tool_pairing", "invalid_input", "unsupported_parameter", "absent", "unrecognized":
+				value = field.Value
+			}
+		case "rejection_code":
+			value = OpenAICode(field.Value)
 		case "backend_code":
 			value = BackendValue(field.Value)
 			if n, e := strconv.Atoi(field.Value); e == nil && n >= 100 && n <= 599 {
@@ -772,4 +782,31 @@ func restartExitCode(value string) string {
 		return "unrecognized"
 	}
 	return strconv.Itoa(n)
+}
+
+// Permit schema paths, never arbitrary keys or provider-supplied values.
+var openAIParam = regexp.MustCompile(`^(input|messages|tools|model|previous_response_id|reasoning|instructions|max_output_tokens)(\[[0-9]{1,6}\])?(\.(content|role|type|call_id|id|name|arguments|output|text|parameters|effort|experimental|persistent|deadline)(\[[0-9]{1,6}\])?){0,4}$`)
+
+func OpenAIParam(v string) string {
+	if v == "" || v == "absent" {
+		return "absent"
+	}
+	if len(v) <= 128 && openAIParam.MatchString(v) {
+		return v
+	}
+	return "unrecognized"
+}
+
+// Keep diagnostic-only codes separate from retry classification.
+func OpenAICode(v string) string {
+	switch v {
+	case "", "absent":
+		return "absent"
+	case "invalid_value", "invalid_type", "invalid_parameter", "unsupported_parameter", "unsupported_value", "missing_required_parameter", "string_above_max_length", "array_above_max_length", "invalid_prompt", "invalid_tool_call", "invalid_request", "invalid_function_parameters", "previous_response_not_found":
+		return v
+	}
+	if BackendValue(v) != "" {
+		return v
+	}
+	return "unrecognized"
 }

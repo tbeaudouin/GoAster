@@ -143,6 +143,8 @@ func TestPersistentFailuresDoNotReplayOrExposeCredentials(t *testing.T) {
 		body   string
 		cancel bool
 	}{
+		{"history", 400, `{"error":{"code":"invalid_value","param":"input[12].content[0].type","message":"No tool output found for offline-secret-content"}}`, false},
+		{"private fields", 400, `{"error":{"code":"offline-secret-content","param":"input[1].offline-secret-content","message":"offline-secret-content"}}`, false},
 		{"key rejected", 401, `{"error":{"code":"invalid_api_key","message":"offline-secret-content"}}`, false},
 		{"redirect", 302, `{}`, false},
 		{"rate limited", 429, `{"error":{"code":"rate_limit_exceeded"}}`, false},
@@ -169,6 +171,19 @@ func TestPersistentFailuresDoNotReplayOrExposeCredentials(t *testing.T) {
 			logged := captureChatDiagnostics(t, func() { _, err = ReplyWithoutTools(ctx, provider, persistentReasoningModel, "private-prompt-content") })
 			if err == nil || count != 1 || strings.Contains(logged, "offline-secret-content") || strings.Contains(logged, "private-prompt-content") || strings.Contains(err.Error(), "offline-secret-content") {
 				t.Fatal("failure replayed or leaked private content")
+			}
+			if test.status == 400 {
+				expected := []string{`request_bytes="`, `input_items="`, `message_count="`}
+				if test.name == "history" {
+					expected = append(expected, `rejection_code="invalid_value"`, `rejected_param="input[12].content[0].type"`, `rejection_reason="tool_pairing"`)
+				} else {
+					expected = append(expected, `rejection_code="unrecognized"`, `rejected_param="unrecognized"`, `rejection_reason="unrecognized"`)
+				}
+				for _, field := range expected {
+					if !strings.Contains(logged, field) {
+						t.Errorf("missing %s", field)
+					}
+				}
 			}
 			if test.status == 401 && !errors.Is(err, ErrPersistentAPIKey) {
 				t.Fatal("missing typed key guidance")

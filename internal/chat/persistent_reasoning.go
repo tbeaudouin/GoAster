@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"goaster/internal/diagnostics"
 	"goaster/internal/localenv"
 )
 
@@ -132,7 +133,8 @@ func (p *CodexProvider) requestPersistentTurn(ctx context.Context, credential Cr
 		return codexParsedResponse{}, status, wrapProviderFailure(phase, status, err)
 	}
 	if status < 200 || status >= 300 {
-		return fail(errors.Join(err, newBackendError("OpenAI persistent request failed", status, body, requestID)))
+		cause := errors.Join(err, newBackendError("OpenAI persistent request failed", status, body, requestID))
+		return fail(persistentRejection{cause, requestShape(ctx, payload, input), persistentErrorFields(body)})
 	}
 	if err != nil {
 		return fail(errors.Join(err, backendErrorWithRequestID("read persistent response", requestID)))
@@ -186,4 +188,41 @@ func parsePersistentTurn(body []byte, previous string) (codexParsedResponse, err
 		return codexParsedResponse{}, errors.New("persistent response contains no text or function calls")
 	}
 	return parsed, nil
+}
+
+// Only fixed labels and counts survive the HTTP boundary.
+type persistentRejection struct {
+	error
+	shape  codexRequestShape
+	fields []diagnostics.Field
+}
+
+func (e persistentRejection) Unwrap() error { return e.error }
+func (e persistentRejection) DiagnosticFields() []diagnostics.Field {
+	return append(e.shape.fields(), e.fields...)
+}
+func persistentErrorFields(body []byte) []diagnostics.Field {
+	var envelope struct {
+		Error struct{ Code, Param, Message string }
+	}
+	err := json.Unmarshal(body, &envelope)
+	d := envelope.Error
+	code, param := diagnostics.OpenAICode(d.Code), diagnostics.OpenAIParam(d.Param)
+	reason := "unrecognized"
+	msg := strings.ToLower(d.Message)
+	switch {
+	case err != nil:
+		code, param = "unrecognized", "unrecognized"
+	case code == "context_length_exceeded" || strings.Contains(msg, "maximum context length") || strings.Contains(msg, "context window"):
+		reason = "context_limit"
+	case strings.Contains(msg, "no tool output found") || strings.Contains(msg, "no tool call found") || strings.Contains(msg, "corresponding tool call"):
+		reason = "tool_pairing"
+	case code == "unsupported_parameter" || strings.HasPrefix(msg, "unsupported parameter"):
+		reason = "unsupported_parameter"
+	case code == "invalid_input" || strings.HasPrefix(msg, "invalid input"):
+		reason = "invalid_input"
+	case msg == "":
+		reason = "absent"
+	}
+	return []diagnostics.Field{{Key: "rejection_code", Value: code}, {Key: "rejected_param", Value: param}, {Key: "rejection_reason", Value: reason}}
 }
